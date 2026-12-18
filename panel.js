@@ -310,9 +310,37 @@ function keyboard(event) {
     }
 }
 
+async function positionPopup(target) {
+    const popup = await chrome.windows.getCurrent();
+    const frame = { width: popup.width - innerWidth, height: popup.height - innerHeight };
+    if (frame.width >= 0 && frame.width <= 80 && frame.height >= 0 && frame.height <= 160) {
+        await chrome.storage.session.set({ popupFrame: frame });
+    }
+    // 保留来源窗口的右上角锚点。跨屏时只使用当前显示器的可用工作区。
+    const leftEdge = screen.availLeft + 8;
+    const topEdge = screen.availTop + 8;
+    const rightEdge = leftEdge + screen.availWidth - 16;
+    const bottomEdge = topEdge + screen.availHeight - 16;
+    const width = Math.min(target.width, rightEdge - leftEdge);
+    const left = Math.max(leftEdge, Math.min(target.left + target.width, rightEdge) - width);
+    const top = Math.max(topEdge, Math.min(target.top, bottomEdge - 180));
+    const height = Math.min(target.height, bottomEdge - top);
+    const desired = { left, top, width, height };
+    if (Object.entries(desired).some(([key, value]) => Math.abs(popup[key] - value) >= 2)) {
+        await chrome.windows.update(popup.id, desired);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }
+}
+
 async function start(ticket) {
-    await request('claim', { ticket });
+    const { documentId, bounds } = await request('claim', { ticket });
+    // 切换到另一份已授权的面板时，旧面板自行关闭。单纯切换来源标签页保留搜索内容。
+    chrome.storage.session.onChanged.addListener(({ activePanel }) => {
+        if (activePanel?.oldValue?.documentId === documentId &&
+            activePanel.newValue?.documentId !== documentId) dismiss();
+    });
     document.body.classList.toggle('popup', !embedded);
+    if (!embedded && bounds) await positionPopup(bounds);
     document.querySelectorAll('[data-icon]').forEach(node => node.append(icon(node.dataset.icon)));
     $('#close').onclick = dismiss;
     $('#add').onclick = async () => edit('add', await request('current').catch(() => ({})));
@@ -339,7 +367,7 @@ async function start(ticket) {
     await prepareIcons(grid);
     main.style.removeProperty('visibility');
     if (embedded) parent.postMessage('qm:ready', '*');
-    search.focus();
+    search.focus({ preventScroll: true });
 }
 
 if (embedded) {

@@ -4,9 +4,9 @@ import { initialFolder, panelSize, rowHeight } from './layout.js';
 
 const panelURL = chrome.runtime.getURL('panel.html');
 const tickets = new Map();
-const opening = new Set();
+let opening = false;
 const session = chrome.storage.session;
-const grantKey = tabId => 'panel:' + tabId;
+const viewportKey = windowId => 'viewport:' + windowId;
 
 // 本函数在网页的隔离环境执行，只管理容器。凭据只投递给指定的扩展来源。
 async function mountPanel(url, ticket) {
@@ -20,7 +20,8 @@ async function mountPanel(url, ticket) {
     const frame = document.createElement('iframe');
     frame.title = '静屿书签';
     frame.allow = 'clipboard-write';
-    frame.style.cssText = 'display:block;border:0;width:100%;height:100%;color-scheme:normal;';
+    // 保持 iframe 参与渲染，避免浏览器暂停首屏图标解码。
+    frame.style.cssText = 'display:block;border:0;width:100%;height:100%;color-scheme:normal;opacity:0;';
     const origin = new URL(url).origin;
     return new Promise(resolve => {
         const timer = setTimeout(() => close('fallback'), 3200);
@@ -35,7 +36,8 @@ async function mountPanel(url, ticket) {
             if (event.origin !== origin || event.source !== frame.contentWindow) return;
             if (event.data === 'qm:ready') {
                 clearTimeout(timer);
-                frame.focus();
+                frame.style.opacity = '1';
+                frame.focus({ preventScroll: true });
                 resolve('ready');
             }
             if (event.data === 'qm:close') close();
@@ -47,45 +49,95 @@ async function mountPanel(url, ticket) {
         }, { once: true });
         frame.src = url;
         shadow.append(frame);
+        // 顶层容器不受网页根元素的 transform 和滚动偏移影响。
+        host.popover = 'manual';
         document.documentElement.append(host);
+        host.showPopover();
     });
 }
 
+function viewportInsets(source, tab) {
+    const border = Math.round(Math.max(0, Math.min(8, (source.width - tab.width) / 2)));
+    return { border, top: source.height - tab.height - border };
+}
+
+async function rememberViewport(tab) {
+    const source = await chrome.windows.get(tab.windowId);
+    const { top, border } = viewportInsets(source, tab);
+    if (source.state === 'fullscreen' || !(top >= 48 && top <= 240)) return;
+    await session.set({ [viewportKey(source.id)]: {
+        width: source.width, height: source.height, top, border,
+    } });
+}
+
 async function popupBounds(tab) {
-    const [source, tree, settings] = await Promise.all([
+    const key = viewportKey(tab.windowId);
+    const [source, tree, settings, saved] = await Promise.all([
         chrome.windows.get(tab.windowId), chrome.bookmarks.getTree(),
         chrome.storage.local.get({ compact: true, columnWidth: 0 }),
+        session.get([key, 'popupFrame']),
     ]);
     const folder = initialFolder(tree[0].children);
-    const width = tab.width || source.width - 16;
-    const height = tab.height || source.height - 104;
-    const size = panelSize(folder?.children.length || 0, width - 16, height - 16,
+    const prior = saved[key];
+    const calibrated = prior && prior.width === source.width && prior.height === source.height;
+    const measured = viewportInsets(source, tab);
+    const fullscreen = source.state === 'fullscreen';
+    // 内置页有时会把工具栏算进标签页高度。窗口尺寸改变后不沿用旧的边距。
+    const border = fullscreen ? 0 : (calibrated ? prior.border : (measured.border || 8));
+    const reported = source.height - tab.height - border;
+    const toolbar = reported >= 72 && reported <= 240 ? reported : 104;
+    const inset = fullscreen ? 0 : (calibrated ? prior.top : toolbar);
+    const right = source.left + source.width - border - 8;
+    const top = source.top + inset + 8;
+    const width = source.width - 2 * (border + 8);
+    const height = source.top + source.height - border - 8 - top;
+    const frame = saved.popupFrame || { width: 16, height: 39 };
+    const size = panelSize(folder?.children.length || 0, width, height - frame.height,
         rowHeight(settings.compact), 0, settings.columnWidth);
-    // 独立窗口的尺寸包含系统标题栏和边框。
-    const outerWidth = Math.min(source.width, size.width + 16);
-    const outerHeight = Math.min(height, size.height + 39);
+    const outerWidth = Math.min(width, size.width + frame.width);
     return {
-        width: outerWidth, height: outerHeight,
-        left: source.left + source.width - outerWidth - 8,
-        top: source.top + Math.max(0, source.height - height),
+        left: right - outerWidth, top, width: outerWidth,
+        height: Math.min(height, size.height + frame.height),
     };
 }
 
 async function openPopup(tab, key) {
     const options = { type: 'popup', url: panelURL + '#' + key, focused: true };
     const bounds = await popupBounds(tab);
+    const ticket = tickets.get(key);
+    ticket.bounds = bounds;
+    let popup;
     try {
-        await chrome.windows.create({ ...options, ...bounds });
+        popup = await chrome.windows.create({ ...options, ...bounds });
     } catch (error) {
         // 跨屏窗口可能让右上角落到可用桌面之外，改由浏览器选择位置。
         if (!/bounds|visible screen/i.test(error.message)) throw error;
-        await chrome.windows.create({ ...options, width: bounds.width, height: bounds.height });
+        popup = await chrome.windows.create({ ...options, width: bounds.width, height: bounds.height });
     }
+    ticket.windowId = popup.id;
+}
+
+async function focusPopup(tab) {
+    const { activePanel } = await session.get('activePanel');
+    if (!activePanel || activePanel.embedded) return false;
+    // 后台可能已重启，必须按已授权的文档核实窗口，不能只依赖旧窗口号。
+    const [live] = await chrome.runtime.getContexts({ documentIds: [activePanel.documentId] });
+    if (!live || live.frameId !== 0 || live.tabId !== activePanel.tabId) return false;
+    const popup = await chrome.windows.get(live.windowId).catch(() => null);
+    if (popup?.type !== 'popup') return false;
+    if (tab.id !== activePanel.tabId && tab.id !== activePanel.source) {
+        await session.set({ activePanel: { ...activePanel, source: tab.id } });
+    }
+    const update = { focused: true };
+    if (popup.state === 'minimized') update.state = 'normal';
+    await chrome.windows.update(popup.id, update);
+    return true;
 }
 
 async function showPanel(tab) {
-    if (!tab?.id || opening.has(tab.id)) return;
-    opening.add(tab.id);
+    // 创建窗口返回时面板可能还未领取凭据。这段间隔也要拦截跨标签页连点。
+    if (!tab?.id || opening || tickets.size) return;
+    opening = true;
     const ticket = crypto.randomUUID();
     try {
         if (/^https?:/.test(tab.url || '')) {
@@ -96,18 +148,29 @@ async function showPanel(tab) {
             tickets.delete(ticket);
             if (['closed', 'ready'].includes(result[0]?.result)) return;
         }
+        if (await focusPopup(tab)) return;
         const key = crypto.randomUUID();
         tickets.set(key, { source: tab.id, embedded: false });
         setTimeout(() => tickets.delete(key), 15000);
-        await openPopup(tab, key);
+        try {
+            await openPopup(tab, key);
+        } catch (error) {
+            tickets.delete(key);
+            throw error;
+        }
     } finally {
         tickets.delete(ticket);
-        opening.delete(tab.id);
+        opening = false;
     }
 }
 
 chrome.action.onClicked.addListener(showPanel);
-chrome.tabs.onRemoved.addListener(id => session.remove(grantKey(id)));
+chrome.windows.onRemoved.addListener(id => {
+    session.remove(viewportKey(id));
+    for (const [key, ticket] of tickets) {
+        if (ticket.windowId === id) tickets.delete(key);
+    }
+});
 
 function webAddress(value) {
     const url = new URL(value);
@@ -121,19 +184,30 @@ async function handle(message, sender) {
         sender.url?.split('#')[0] !== panelURL || sender.origin !== new URL(panelURL).origin) {
         throw Error('来源无效');
     }
-    const key = grantKey(tabId);
     if (message.op === 'claim') {
         const grant = tickets.get(message.ticket);
         if (!grant || grant.embedded !== (sender.frameId !== 0) ||
             (grant.embedded && tabId !== grant.source)) throw Error('请点击扩展图标打开');
-        tickets.delete(message.ticket);
-        await session.set({ [key]: { documentId: sender.documentId, source: grant.source } });
-        return;
+        if (grant.claimed) throw Error('凭据已使用');
+        grant.claimed = true;
+        const { documentId } = sender;
+        try {
+            await session.set({ activePanel: { tabId, documentId, source: grant.source, embedded: grant.embedded } });
+        } finally {
+            tickets.delete(message.ticket);
+        }
+        if (grant.embedded) {
+            rememberViewport(sender.tab).catch(() => {});
+            return { documentId };
+        }
+        // 只重置扩展弹窗本身的缩放，不修改来源标签页。
+        if (await chrome.tabs.getZoom(tabId) !== 1) await chrome.tabs.setZoom(tabId, 1);
+        return { documentId, bounds: grant.bounds };
     }
 
     // 只授权本次打开的文档，同一标签页中新嵌入的面板也不能复用。
-    const grant = (await session.get(key))[key];
-    if (grant?.documentId !== sender.documentId) throw Error('面板授权已失效，请重新打开');
+    const { activePanel: grant } = await session.get('activePanel');
+    if (grant?.tabId !== tabId || grant.documentId !== sender.documentId) throw Error('面板授权已失效，请重新打开');
     const bookmarks = chrome.bookmarks;
     const { id, title, url, parentId, index } = message;
     switch (message.op) {
