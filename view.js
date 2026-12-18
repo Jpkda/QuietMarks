@@ -128,21 +128,18 @@ export function notify(text, undo) {
 
 export async function preferences(reflow) {
     const root = document.documentElement;
-    function apply(settings) {
-        for (const [name, enabled] of Object.entries(settings)) root.classList.toggle(name, enabled);
-        const label = root.classList.contains('compact') ? '切换到标准排列' : '切换到紧凑排列';
-        $('#density').title = label;
-        $('#density').setAttribute('aria-label', label);
-        $('#density span').textContent = label;
+    function apply({ compact, dark }) {
+        root.classList.toggle('compact', compact);
+        root.classList.toggle('dark', dark);
     }
-    const { compact, dark, ...display } = await chrome.storage.local.get({
+    const display = await chrome.storage.local.get({
         compact: true, dark: matchMedia('(prefers-color-scheme: dark)').matches,
         columnWidth: 0, windowColumnWidth: null, nativeColumnWidth: null, fontSize: 14, popupMode: 'window',
     });
     // 旧版只有一个列宽。未设置时继承旧值，显式保存的 0 表示独立使用自动适配。
     display.windowColumnWidth ??= display.columnWidth;
     display.nativeColumnWidth ??= display.columnWidth;
-    apply({ compact, dark });
+    apply(display);
     const dialog = $('#settingsDialog');
     const widths = dialog.querySelectorAll('.widths input');
     for (const field of widths) {
@@ -154,6 +151,8 @@ export async function preferences(reflow) {
     $('#settingsButton').onclick = () => {
         for (const field of widths) field.value = display[field.id] || '';
         $('#fontSize').value = display.fontSize;
+        $('#theme').value = display.dark ? 'dark' : 'light';
+        $('#density').value = display.compact ? 'compact' : 'loose';
         $('#popupMode').value = display.popupMode;
         $('#settingsError').textContent = '';
         dialog.showModal();
@@ -162,6 +161,8 @@ export async function preferences(reflow) {
     dialog.querySelector('form').onsubmit = async event => {
         event.preventDefault();
         const changes = {
+            dark: $('#theme').value === 'dark',
+            compact: $('#density').value === 'compact',
             fontSize: $('#fontSize').valueAsNumber,
             popupMode: $('#popupMode').value,
         };
@@ -173,16 +174,10 @@ export async function preferences(reflow) {
             return;
         }
         Object.assign(display, changes);
+        apply(display);
         dialog.close();
         reflow(display);
     };
-    for (const [id, name] of [['theme', 'dark'], ['density', 'compact']]) {
-        $('#' + id).onclick = () => {
-            const settings = { [name]: !root.classList.contains(name) };
-            apply(settings);
-            reflow(display);
-            chrome.storage.local.set(settings);
-        };
-    }
+    // 主题和密度与其他显示设置共用保存事件。
     return display;
 }

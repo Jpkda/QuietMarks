@@ -8,6 +8,16 @@ export function initialFolder(roots) {
 
 export const rowHeight = (compact, fontSize = 14) => Math.max(26, Math.ceil(fontSize * 1.25) + 4) + (compact ? 0 : 4);
 
+export function nativePageSize(count, width, height, row, fixedWidth) {
+    // 目录占第一格。整行排完后的余量由网格均分，满列对齐底边。
+    const rows = Math.max(2, Math.floor(height / row));
+    const needed = Math.ceil((count + 1) / rows);
+    const columns = Math.min(needed, Math.max(1, Math.floor(width / 120)));
+    const column = Math.min(width, fixedWidth || Math.min(270, Math.floor(width / columns)));
+    const capacity = Math.floor(width / column) * rows - 1;
+    return { column, tallest: height, capacity, rows };
+}
+
 export function panelSize(count, width, height, row, fixedHeader = 0, fixedWidth = 0) {
     // 预留两行工具栏，避免换列后工具栏变为单行又触发反向换列。
     const available = width - 22;

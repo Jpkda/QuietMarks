@@ -13,7 +13,24 @@
 [hidden] { display:none!important }
 body { margin:0; height:100vh; display:flex; justify-content:flex-end; align-items:flex-start; padding:8px }
 body.popup { padding:0; background:var(--paper) }
-html.native,html.native body { width:800px; height:600px; overflow:hidden }
+html.native { width:800px; height:600px; overflow:clip }
+@media(min-width:100px) and (min-height:100px) {
+    html.native { max-width:100vw; max-height:100vh }
+}
+html.native body { width:100%; height:100%; overflow:clip }
+.native main { grid-template-columns:minmax(0,1fr) }
+.native #viewport { min-height:0; padding-block:0; overflow:clip }
+@container (width > 520px) {
+    .native header { height:50px; padding-block:6px }
+}
+.native #grid {
+    display:grid; grid-auto-flow:column; grid-auto-columns:var(--column);
+    grid-template-rows:repeat(var(--page-rows),minmax(0,1fr));
+}
+.native #grid :is(nav,.item) { height:auto; margin-block:0; min-height:0 }
+.native #grid:has(.empty) { grid-auto-columns:max-content; background-image:none }
+.native :is(dialog,.fly,#menu) { scrollbar-width:none }
+.native .fly { grid-template-rows:repeat(max(var(--fly-rows),var(--min-rows)),max-content) }
 main,dialog,.fly,#menu {
     border:1px solid var(--line); background:var(--paper); color:var(--ink); border-radius:16px;
     box-shadow:0 16px 55px #0a232827,0 3px 8px #0a232810;
@@ -24,6 +41,9 @@ header,nav,button,#finder,.buttons,#toast { display:flex; align-items:center; ga
 header { padding:8px 10px; height:55px; border-bottom:1px solid var(--line); gap:6px }
 header button,header button.primary { padding:7px }
 #count { font-size:12px; color:var(--muted); white-space:nowrap; margin-right:auto; padding:0 4px }
+#pager { display:flex; align-items:center; white-space:nowrap; font-size:12px; font-variant-numeric:tabular-nums }
+#pager button { font:20px/1 system-ui; padding:4px 8px; color:var(--accent) }
+#pager button:disabled { opacity:.35; cursor:default; background:none }
 button,input,select { font:inherit; color:inherit; border:0; background:none; min-width:0 }
 button { cursor:pointer; justify-content:center; padding:8px 10px; border-radius:8px; white-space:nowrap; flex-shrink:0 }
 button:hover,button.current,.item.active { background:var(--tint); color:var(--accent) }
@@ -62,9 +82,13 @@ nav select,.narrow nav:has(select) button,.narrow .item .next,.icons-only .item 
 .item.after { box-shadow:inset 0 -2px var(--accent) }
 .item.inside { outline:2px solid var(--accent); outline-offset:-2px }
 .empty { color:var(--muted); font-size:12px; padding:0 8px; width:var(--column); line-height:var(--row) }
+.native .empty { width:min(300px,calc(100vw - 20px)) }
 .fly,#menu { position:fixed; padding:5px; overflow:auto; max-height:calc(100vh - 16px); border-radius:12px; width:min(278px,95vw) }
 .fly { --column:min(var(--folder-width,270px),calc(100vw - 28px)); display:grid; grid-auto-flow:column; grid-auto-columns:var(--column); grid-template-rows:repeat(var(--fly-rows),max-content); width:max-content; max-width:calc(100vw - 16px); border-radius:8px; background-attachment:local }
 #settingsDialog small { display:block; color:var(--muted); font-size:12px; margin:-5px 0 15px }
+.appearance { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; align-items:end }
+.appearance label { margin:0 }
+.appearance :is(input,select) { height:38px; padding:6px 8px }
 .widths { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:7px 12px; align-items:center; margin:16px 0; padding:0; min-width:0; border:0 }
 .widths legend { margin-bottom:8px; padding:0; font-size:13px; font-weight:600 }
 .widths label,.widths input { margin:0 }
@@ -89,7 +113,24 @@ form input,select { margin-top:5px; width:100%; padding:10px; background:var(--s
     #finder { order:1; flex:0 0 100%; margin:0 }
 }
 @container(max-width:345px) {
-    #theme { display:none }
+    .native #count { display:none }
     header { padding-inline:4px; gap:2px }
     header button,header button.primary { padding:5px }
+}
+@media(max-width:420px),(max-height:540px) {
+    #settingsDialog { padding:14px }
+    #settingsDialog .buttons { margin-top:12px }
+}
+@media(max-height:510px) {
+    .native #settingsDialog { padding:10px 16px }
+    .native #settingsTitle { margin-bottom:6px }
+    .native #settingsDialog small { margin:0 0 6px }
+    .native #settingsDialog :is(select,input,button) { height:32px; padding:4px 8px }
+    .native .widths { margin:8px 0 5px; row-gap:4px }
+    .native .widths legend { margin-bottom:4px }
+    .native #settingsDialog .buttons { margin-top:6px }
+}
+@media(max-height:510px) and (min-width:440px) {
+    .native label:has(#popupMode) { display:flex; align-items:center; gap:10px; margin:4px 0 }
+    .native #popupMode { flex:1; margin:0 }
 }

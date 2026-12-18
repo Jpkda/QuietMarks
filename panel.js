@@ -1,11 +1,13 @@
 import { $, button, favicon, icon, notify, place, preferences, prepareIcons } from './view.js';
-import { initialFolder, panelSize, rowHeight } from './layout.js';
+import { initialFolder, nativePageSize, panelSize, rowHeight } from './layout.js';
 
 const grid = $('#grid');
 const search = $('#query');
 const menu = $('#menu');
 const dialog = $('dialog');
 const embedded = window !== window.top;
+const native = !embedded && location.hash.startsWith('#native-');
+const viewport = $('#viewport');
 const nodes = new Map();
 const flies = [];
 let roots = [];
@@ -15,6 +17,8 @@ let hoverTimer;
 let editing;
 let busy = false;
 let display;
+let pageEntries = [];
+let pageStart = 0;
 
 async function request(op, fields = {}) {
     const reply = await chrome.runtime.sendMessage({ op, ...fields });
@@ -51,20 +55,41 @@ function navigate(item) {
     render();
 }
 
+function layoutNative(row, columnWidth) {
+    // 以弹出面板实际分配的内容区为准，扣除列表内边距。
+    const width = Math.max(1, viewport.clientWidth - 20);
+    const height = viewport.clientHeight;
+    const size = nativePageSize(pageEntries.length, width, height, row, columnWidth);
+    grid.style.setProperty('--page-rows', size.rows);
+    const { capacity } = size;
+    const pages = Math.ceil(pageEntries.length / capacity);
+    const page = Math.floor(pageStart / capacity);
+    pageStart = page * capacity;
+    $('#pager').hidden = pages <= 1;
+    $('#pageNumber').textContent = (page + 1) + ' / ' + pages;
+    $('#previousPage').disabled = page === 0;
+    $('#nextPage').disabled = page + 1 >= pages;
+    $('#previousPage').onclick = () => { pageStart -= capacity; layout(); };
+    $('#nextPage').onclick = () => { pageStart += capacity; layout(); };
+    grid.replaceChildren($('nav'), ...pageEntries.slice(pageStart, pageStart + capacity));
+    return size;
+}
+
 function layout() {
     closeFlies();
     const root = document.documentElement;
     const { fontSize } = display;
     const columnWidth = embedded ? display.columnWidth
-        : root.classList.contains('native') ? display.nativeColumnWidth : display.windowColumnWidth;
+        : native ? display.nativeColumnWidth : display.windowColumnWidth;
     const row = rowHeight(root.classList.contains('compact'), fontSize);
     root.style.setProperty('--bookmark-font', fontSize + 'px');
-    root.classList.toggle('icons-only', columnWidth > 0 && columnWidth < 80);
-    root.classList.toggle('narrow', columnWidth > 0 && columnWidth < 160);
     const inset = embedded ? 16 : 0;
     const fixedHeader = embedded ? 0 : $('header').offsetHeight;
-    const size = panelSize(grid.childElementCount - 1, innerWidth - inset, innerHeight - inset,
-        row, fixedHeader, columnWidth);
+    const size = native ? layoutNative(row, columnWidth)
+        : panelSize(grid.childElementCount - 1, innerWidth - inset, innerHeight - inset,
+            row, fixedHeader, columnWidth);
+    root.classList.toggle('icons-only', size.column < 80);
+    root.classList.toggle('narrow', size.column < 160);
     root.style.setProperty('--folder-width', (columnWidth || 270) + 'px');
     root.style.setProperty('--row', row + 'px');
     root.style.setProperty('--fly-rows', Math.max(1, Math.floor((innerHeight - 48) / row)));
@@ -90,6 +115,11 @@ function flyout(item, anchor, level) {
     panel.onmouseenter = () => clearTimeout(hoverTimer);
     panel.onscroll = () => closeFlies(level + 1);
     panel.append(...item.children.map(child => rowFor(child, level + 1)));
+    if (native) {
+        // 限制子菜单列数，超长目录可直接用滚轮向下浏览。
+        const columns = Math.max(1, Math.floor((innerWidth - 28) / (display.nativeColumnWidth || 270)));
+        panel.style.setProperty('--min-rows', Math.ceil(item.children.length / columns));
+    }
     if (!item.children.length) panel.append(button('打开空文件夹', () => navigate(item)));
     document.body.append(panel);
     anchor.classList.add('active');
@@ -170,8 +200,13 @@ function render() {
         entries.push(empty);
     }
     $('#count').textContent = items.length + ' 项';
-    grid.replaceChildren(nav, ...entries);
-    $('#viewport').scrollLeft = 0;
+    if (native) {
+        pageEntries = entries;
+        pageStart = 0;
+    } else {
+        grid.replaceChildren(nav, ...entries);
+        viewport.scrollLeft = 0;
+    }
     layout();
     nav.querySelector('.current')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
@@ -306,6 +341,11 @@ async function save(event) {
 
 function keyboard(event) {
     if ($('dialog[open]')) return;
+    if (!$('#pager').hidden && (event.key === 'PageUp' || event.key === 'PageDown')) {
+        event.preventDefault();
+        $(event.key === 'PageUp' ? '#previousPage' : '#nextPage').click();
+        return;
+    }
     if (event.key === 'Escape') {
         if (!menu.hidden) menu.hidden = true;
         else if (flies.length) closeFlies(flies.length - 1);
@@ -366,7 +406,7 @@ async function start(ticket) {
     $('#cancel').onclick = () => dialog.close();
     $('form').onsubmit = save;
     search.oninput = render;
-    $('#viewport').onscroll = () => closeFlies();
+    viewport.onscroll = () => closeFlies();
     document.onkeydown = keyboard;
     document.onpointerdown = event => {
         if (!menu.contains(event.target)) menu.hidden = true;
@@ -395,7 +435,6 @@ if (embedded) {
         start(event.data.quietMarksTicket).catch(report);
     });
 } else if (location.hash) {
-    const native = location.hash.startsWith('#native-');
     if (native) document.documentElement.classList.add('native');
     const ticket = location.hash.slice(native ? '#native-'.length : 1);
     history.replaceState(null, '', location.pathname);
