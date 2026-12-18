@@ -74,7 +74,7 @@ async function popupBounds(tab) {
     const key = viewportKey(tab.windowId);
     const [source, tree, settings, saved] = await Promise.all([
         chrome.windows.get(tab.windowId), chrome.bookmarks.getTree(),
-        chrome.storage.local.get({ compact: true, columnWidth: 0 }),
+        chrome.storage.local.get({ compact: true, columnWidth: 0, windowColumnWidth: null, fontSize: 14 }),
         session.get([key, 'popupFrame']),
     ]);
     const folder = initialFolder(tree[0].children);
@@ -93,7 +93,7 @@ async function popupBounds(tab) {
     const height = source.top + source.height - border - 8 - top;
     const frame = saved.popupFrame || { width: 16, height: 39 };
     const size = panelSize(folder?.children.length || 0, width, height - frame.height,
-        rowHeight(settings.compact), 0, settings.columnWidth);
+        rowHeight(settings.compact, settings.fontSize), 0, settings.windowColumnWidth ?? settings.columnWidth);
     const outerWidth = Math.min(width, size.width + frame.width);
     return {
         left: right - outerWidth, top, width: outerWidth,
@@ -134,6 +134,25 @@ async function focusPopup(tab) {
     return true;
 }
 
+async function openNative(tab) {
+    if (!chrome.action.openPopup) return false;
+    const ticket = crypto.randomUUID();
+    const tabId = tab.id;
+    tickets.set(ticket, { source: tabId, native: true, embedded: false });
+    try {
+        // 仅在当前标签页临时绑定，避免后续点击绕过普通网页的浮层逻辑。
+        await chrome.action.setPopup({ tabId, popup: 'panel.html#native-' + ticket });
+        await chrome.action.openPopup({ windowId: tab.windowId });
+        setTimeout(() => tickets.delete(ticket), 2500);
+        return true;
+    } catch {
+        tickets.delete(ticket);
+        return false;
+    } finally {
+        await chrome.action.setPopup({ tabId, popup: '' }).catch(() => {});
+    }
+}
+
 async function showPanel(tab) {
     // 创建窗口返回时面板可能还未领取凭据。这段间隔也要拦截跨标签页连点。
     if (!tab?.id || opening || tickets.size) return;
@@ -148,6 +167,8 @@ async function showPanel(tab) {
             tickets.delete(ticket);
             if (['closed', 'ready'].includes(result[0]?.result)) return;
         }
+        const { popupMode } = await chrome.storage.local.get({ popupMode: 'window' });
+        if (popupMode === 'native' && await openNative(tab)) return;
         if (await focusPopup(tab)) return;
         const key = crypto.randomUUID();
         tickets.set(key, { source: tab.id, embedded: false });
@@ -179,23 +200,36 @@ function webAddress(value) {
 }
 
 async function handle(message, sender) {
-    const tabId = sender.tab?.id;
-    if (sender.id !== chrome.runtime.id || !tabId || !sender.documentId ||
+    const tabId = sender.tab?.id ?? null;
+    if (sender.id !== chrome.runtime.id ||
         sender.url?.split('#')[0] !== panelURL || sender.origin !== new URL(panelURL).origin) {
         throw Error('来源无效');
     }
+    let documentId = sender.documentId;
+    if (tabId === null) {
+        // 原生面板消息可能省略文档 ID，只接受浏览器确认的唯一同源弹出文档。
+        const popups = await chrome.runtime.getContexts({ contextTypes: ['POPUP'] });
+        if (popups.length !== 1 || popups[0].documentUrl?.split('#')[0] !== panelURL ||
+            (documentId && documentId !== popups[0].documentId)) throw Error('弹出面板身份无效');
+        documentId = popups[0].documentId;
+    }
+    if (!documentId) throw Error('缺少文档标识');
     if (message.op === 'claim') {
         const grant = tickets.get(message.ticket);
-        if (!grant || grant.embedded !== (sender.frameId !== 0) ||
-            (grant.embedded && tabId !== grant.source)) throw Error('请点击扩展图标打开');
-        if (grant.claimed) throw Error('凭据已使用');
+        if (!grant || grant.claimed) throw Error('请点击扩展图标打开');
         grant.claimed = true;
-        const { documentId } = sender;
         try {
+            if (grant.native) {
+                if (tabId !== null) throw Error('弹出面板身份无效');
+            } else if (!tabId || grant.embedded !== (sender.frameId !== 0) ||
+                (grant.embedded && tabId !== grant.source)) {
+                throw Error('请点击扩展图标打开');
+            }
             await session.set({ activePanel: { tabId, documentId, source: grant.source, embedded: grant.embedded } });
         } finally {
             tickets.delete(message.ticket);
         }
+        if (grant.native) return { documentId };
         if (grant.embedded) {
             rememberViewport(sender.tab).catch(() => {});
             return { documentId };
@@ -207,7 +241,7 @@ async function handle(message, sender) {
 
     // 只授权本次打开的文档，同一标签页中新嵌入的面板也不能复用。
     const { activePanel: grant } = await session.get('activePanel');
-    if (grant?.tabId !== tabId || grant.documentId !== sender.documentId) throw Error('面板授权已失效，请重新打开');
+    if (grant?.tabId !== tabId || grant.documentId !== documentId) throw Error('面板授权已失效，请重新打开');
     const bookmarks = chrome.bookmarks;
     const { id, title, url, parentId, index } = message;
     switch (message.op) {

@@ -14,7 +14,7 @@ let drag;
 let hoverTimer;
 let editing;
 let busy = false;
-let columnWidth = 0;
+let display;
 
 async function request(op, fields = {}) {
     const reply = await chrome.runtime.sendMessage({ op, ...fields });
@@ -54,7 +54,13 @@ function navigate(item) {
 function layout() {
     closeFlies();
     const root = document.documentElement;
-    const row = rowHeight(root.classList.contains('compact'));
+    const { fontSize } = display;
+    const columnWidth = embedded ? display.columnWidth
+        : root.classList.contains('native') ? display.nativeColumnWidth : display.windowColumnWidth;
+    const row = rowHeight(root.classList.contains('compact'), fontSize);
+    root.style.setProperty('--bookmark-font', fontSize + 'px');
+    root.classList.toggle('icons-only', columnWidth > 0 && columnWidth < 80);
+    root.classList.toggle('narrow', columnWidth > 0 && columnWidth < 160);
     const inset = embedded ? 16 : 0;
     const fixedHeader = embedded ? 0 : $('header').offsetHeight;
     const size = panelSize(grid.childElementCount - 1, innerWidth - inset, innerHeight - inset,
@@ -107,6 +113,7 @@ function rowFor(item, level = 0) {
     }, 'item');
     const name = document.createElement('span');
     name.textContent = item.title || item.url || '未命名';
+    row.setAttribute('aria-label', name.textContent);
     row.title = [...item.path.map(p => p.title), name.textContent].join(' / ') + (item.url ? '\n' + item.url : '');
     row.append(folder ? icon('folder') : favicon(item), name);
     if (folder) row.append(icon('next'));
@@ -137,12 +144,23 @@ function render() {
         items = [...nodes.values()].filter(item => item.path.length &&
             [item.title, item.url, ...item.path.map(parent => parent.title)]
                 .some(value => value?.toLowerCase().includes(term)));
-        nav.replaceChildren(button('‹ 返回 ' + current.title, () => navigate(current)), '搜索结果');
+        const back = button('‹ 返回 ' + current.title, () => navigate(current));
+        back.title = '返回 ' + current.title;
+        nav.replaceChildren(back, '搜索结果');
     } else if (current.path.length) {
-        nav.replaceChildren(button('‹ 上一级', () => navigate(current.path.at(-1))), current.title);
+        const back = button('‹ 上一级', () => navigate(current.path.at(-1)));
+        back.title = '返回上一级';
+        nav.replaceChildren(back, current.title);
     } else {
         nav.replaceChildren(...roots.map(root => button(root.title, () => navigate(root),
             root === (current.path[0] || current) ? 'current' : '')));
+        const picker = document.createElement('select');
+        picker.setAttribute('aria-label', '切换书签目录');
+        picker.title = current.title;
+        for (const folder of roots) picker.add(new Option(folder.title, folder.id));
+        picker.value = current.id;
+        picker.onchange = () => navigate(nodes.get(picker.value));
+        nav.append(picker);
     }
     const entries = items.map(item => rowFor(item));
     if (!entries.length) {
@@ -356,8 +374,8 @@ async function start(ticket) {
         if (event.target === document.body && !dialog.open) dismiss();
     };
     const main = $('main');
-    columnWidth = await preferences(width => {
-        columnWidth = width;
+    display = await preferences(settings => {
+        display = settings;
         layout();
     });
     main.style.visibility = 'hidden';
@@ -377,7 +395,9 @@ if (embedded) {
         start(event.data.quietMarksTicket).catch(report);
     });
 } else if (location.hash) {
-    const ticket = location.hash.slice(1);
+    const native = location.hash.startsWith('#native-');
+    if (native) document.documentElement.classList.add('native');
+    const ticket = location.hash.slice(native ? '#native-'.length : 1);
     history.replaceState(null, '', location.pathname);
     start(ticket).catch(report);
 }

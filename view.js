@@ -5,7 +5,7 @@ const paths = {
     moon: 'M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z',
     folder: 'M3 5a1 1 0 0 1 1-1h6l3 3h7a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z',
     rows: 'M3 5h18M3 12h18M3 19h18',
-    width: 'M2 4v16M22 4v16M6 12h12M9 9l-3 3 3 3M15 9l3 3-3 3',
+    settings: 'M3 6h4m4 0h10M3 12h12m4 0h2M3 18h6m4 0h8M11 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0M19 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0M13 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
     next: 'm9 5 7 7-7 7',
     lock: 'M5 10h14v11H5ZM8 10V7a4 4 0 0 1 8 0v3M12 14v3',
 };
@@ -135,37 +135,54 @@ export async function preferences(reflow) {
         $('#density').setAttribute('aria-label', label);
         $('#density span').textContent = label;
     }
-    const { columnWidth, ...appearance } = await chrome.storage.local.get({
-        compact: true, dark: matchMedia('(prefers-color-scheme: dark)').matches, columnWidth: 0,
+    const { compact, dark, ...display } = await chrome.storage.local.get({
+        compact: true, dark: matchMedia('(prefers-color-scheme: dark)').matches,
+        columnWidth: 0, windowColumnWidth: null, nativeColumnWidth: null, fontSize: 14, popupMode: 'window',
     });
-    apply(appearance);
-    const dialog = $('#widthDialog');
-    const field = $('#columnWidth');
-    let width = columnWidth;
-    $('#widthButton').onclick = () => {
-        field.value = width || '';
+    // 旧版只有一个列宽。未设置时继承旧值，显式保存的 0 表示独立使用自动适配。
+    display.windowColumnWidth ??= display.columnWidth;
+    display.nativeColumnWidth ??= display.columnWidth;
+    apply({ compact, dark });
+    const dialog = $('#settingsDialog');
+    const widths = dialog.querySelectorAll('.widths input');
+    for (const field of widths) {
+        field.nextElementSibling.onclick = () => {
+            field.value = '';
+            field.focus();
+        };
+    }
+    $('#settingsButton').onclick = () => {
+        for (const field of widths) field.value = display[field.id] || '';
+        $('#fontSize').value = display.fontSize;
+        $('#popupMode').value = display.popupMode;
+        $('#settingsError').textContent = '';
         dialog.showModal();
-        field.select();
     };
-    $('#cancelWidth').onclick = () => dialog.close();
-    $('#autoWidth').onclick = () => {
-        field.value = '';
-        dialog.querySelector('form').requestSubmit();
-    };
-    dialog.querySelector('form').onsubmit = event => {
+    $('#cancelSettings').onclick = () => dialog.close();
+    dialog.querySelector('form').onsubmit = async event => {
         event.preventDefault();
-        width = Number(field.value);
+        const changes = {
+            fontSize: $('#fontSize').valueAsNumber,
+            popupMode: $('#popupMode').value,
+        };
+        for (const field of widths) changes[field.id] = Number(field.value);
+        try {
+            await chrome.storage.local.set(changes);
+        } catch {
+            $('#settingsError').textContent = '设置未保存，请重试';
+            return;
+        }
+        Object.assign(display, changes);
         dialog.close();
-        reflow(width);
-        chrome.storage.local.set({ columnWidth: width });
+        reflow(display);
     };
     for (const [id, name] of [['theme', 'dark'], ['density', 'compact']]) {
         $('#' + id).onclick = () => {
             const settings = { [name]: !root.classList.contains(name) };
             apply(settings);
-            reflow(width);
+            reflow(display);
             chrome.storage.local.set(settings);
         };
     }
-    return width;
+    return display;
 }

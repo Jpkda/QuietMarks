@@ -6,7 +6,7 @@ export function initialFolder(roots) {
     return populated.find(bar) || populated.find(other) || populated[0] || roots.find(bar) || roots[0];
 }
 
-export const rowHeight = compact => compact ? 26 : 30;
+export const rowHeight = (compact, fontSize = 14) => Math.max(26, Math.ceil(fontSize * 1.25) + 4) + (compact ? 0 : 4);
 
 export function panelSize(count, width, height, row, fixedHeader = 0, fixedWidth = 0) {
     // 预留两行工具栏，避免换列后工具栏变为单行又触发反向换列。

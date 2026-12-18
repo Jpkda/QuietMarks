@@ -10,8 +10,11 @@
 <body>
     <main hidden>
         <header>
+            <!-- 原品牌区
             <img src="icons/48.png" alt="" width="26" height="26">
-            <div class="brand"><strong>静屿书签</strong><span id="count"></span></div>
+            <div class="brand"><strong>静屿书签</strong></div>
+            -->
+            <span id="count"></span>
             <label id="finder"><i data-icon="search"></i>
                 <input type="search" id="query" placeholder="搜索所有书签、网址或文件夹" aria-label="搜索书签" autocomplete="off" spellcheck="false">
                 <kbd>Ctrl K</kbd>
@@ -19,7 +22,7 @@
             <button id="add" class="primary" title="收藏当前网页" aria-label="收藏当前网页"><i data-icon="plus"></i></button>
             <button id="newFolder" title="新建文件夹" aria-label="新建文件夹"><i data-icon="folder"></i></button>
             <button id="density" title="切换排列密度"><i data-icon="rows"></i><span hidden>紧凑排列</span></button>
-            <button id="widthButton" title="设置列宽" aria-label="设置列宽"><i data-icon="width"></i></button>
+            <button id="settingsButton" title="显示设置" aria-label="显示设置"><i data-icon="settings"></i></button>
             <button id="theme" title="切换深浅色" aria-label="切换深浅色"><i data-icon="moon"></i></button>
             <button id="close" title="关闭 (Esc)" aria-label="关闭"><i data-icon="close"></i></button>
         </header>
@@ -39,17 +42,37 @@
             <div class="buttons"><button type="button" id="cancel">取消</button><button type="submit" class="primary">保存</button></div>
         </form>
     </dialog>
-    <dialog id="widthDialog" aria-labelledby="widthTitle">
+    <dialog id="settingsDialog" aria-labelledby="settingsTitle">
         <form>
-            <h2 id="widthTitle">书签列宽</h2>
-            <label>每列宽度（180–420 像素）
-                <input id="columnWidth" type="number" min="180" max="420" step="1" placeholder="自动适配">
+            <h2 id="settingsTitle">显示设置</h2>
+            <label>Chrome 内置页和受限页面
+                <select id="popupMode">
+                    <option value="window">独立窗口</option>
+                    <option value="native">原生弹出（最大 800 × 600）</option>
+                </select>
             </label>
+            <small>下次打开时生效。普通网页仍使用页内浮层。</small>
+            <label>书签字号（10–24 px）
+                <input id="fontSize" type="number" min="10" max="24" required>
+            </label>
+            <fieldset class="widths">
+                <legend>每列宽度（50–420 px）</legend>
+                <label for="windowColumnWidth">独立窗口</label>
+                <input id="windowColumnWidth" type="number" min="50" max="420" placeholder="自动适配">
+                <button type="button" aria-label="独立窗口自动列宽">自动</button>
+                <label for="nativeColumnWidth">原生弹出</label>
+                <input id="nativeColumnWidth" type="number" min="50" max="420" placeholder="自动适配">
+                <button type="button" aria-label="原生弹出自动列宽">自动</button>
+                <label for="columnWidth">网页浮层</label>
+                <input id="columnWidth" type="number" min="50" max="420" placeholder="自动适配">
+                <button type="button" aria-label="网页浮层自动列宽">自动</button>
+            </fieldset>
+            <small>各项留空为自动。小于 80 px 时只显示图标，悬停查看名称。</small>
             <div class="buttons">
-                <button type="button" id="autoWidth">恢复自动</button>
-                <button type="button" id="cancelWidth">取消</button>
+                <button type="button" id="cancelSettings">取消</button>
                 <button type="submit" class="primary">保存</button>
             </div>
+            <div id="settingsError" class="danger" role="alert"></div>
         </form>
     </dialog>
 </body>

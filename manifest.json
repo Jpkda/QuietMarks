@@ -3,7 +3,7 @@
   "name": "静屿书签 · QuietMarks",
   "short_name": "静屿书签",
   "description": "在独立的扩展页面中多列浏览、搜索和整理 Chrome 书签。只用浏览器本地图标。",
-  "version": "1.0.3",
+  "version": "1.1.1",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2bdnYInodGTlhcFMhnCDKEFVf71sD2jdQ3yeSKKqrmnHs2D93xe0/H8uCEd+pyAZM6egDVGNo70xGR4X32AnlZUQsg4KqNIprYQUts5j6vvDxNp4s0RGuLPiBakNXjO/CmubpQPsXNxZJd/GJXJV3gKMnAlFFzad9+UqBmqo1kbBZL3NKDH/zGlx052ZKf6zm2QBqcyzQyv7fxUUSkyUssXiVeseOJwgfHN0hr0A6IIk9STobkVMjYrugoV0a7eKn3KMVgy/f0dYpqzzMtz1bmWQBtysjE04xPG4KJV1x8Xcp1D7mHuAeHpR9TBZx7ybx6p+tFz9Mj8S/fX9ClMcPwIDAQAB",
   "permissions": [
