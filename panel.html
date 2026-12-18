@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>静屿书签</title>
+    <link rel="stylesheet" href="panel.css">
+    <script type="module" src="panel.js"></script>
+</head>
+<body>
+    <main hidden>
+        <header>
+            <img src="icons/48.png" alt="" width="26" height="26">
+            <div class="brand"><strong>静屿书签</strong><span id="count"></span></div>
+            <label id="finder"><i data-icon="search"></i>
+                <input type="search" id="query" placeholder="搜索所有书签、网址或文件夹" aria-label="搜索书签" autocomplete="off" spellcheck="false">
+                <kbd>Ctrl K</kbd>
+            </label>
+            <button id="add" class="primary" title="收藏当前网页" aria-label="收藏当前网页"><i data-icon="plus"></i></button>
+            <button id="newFolder" title="新建文件夹" aria-label="新建文件夹"><i data-icon="folder"></i></button>
+            <button id="density" title="切换排列密度"><i data-icon="rows"></i><span hidden>紧凑排列</span></button>
+            <button id="widthButton" title="设置列宽" aria-label="设置列宽"><i data-icon="width"></i></button>
+            <button id="theme" title="切换深浅色" aria-label="切换深浅色"><i data-icon="moon"></i></button>
+            <button id="close" title="关闭 (Esc)" aria-label="关闭"><i data-icon="close"></i></button>
+        </header>
+        <section id="viewport" aria-label="书签列表">
+            <div id="grid"><nav aria-label="书签路径"></nav></div>
+        </section>
+    </main>
+    <div id="menu" hidden></div>
+    <div id="toast" role="status" hidden><span></span><button>撤销</button></div>
+    <dialog>
+        <form>
+            <h2></h2>
+            <label>名称<input id="name" maxlength="1024" required autocomplete="off"></label>
+            <label>网址<input id="address" type="url" required autocomplete="off" spellcheck="false"></label>
+            <label>所在文件夹<select id="destination"></select></label>
+            <div id="problem" class="danger" role="alert"></div>
+            <div class="buttons"><button type="button" id="cancel">取消</button><button type="submit" class="primary">保存</button></div>
+        </form>
+    </dialog>
+    <dialog id="widthDialog" aria-labelledby="widthTitle">
+        <form>
+            <h2 id="widthTitle">书签列宽</h2>
+            <label>每列宽度（180–420 像素）
+                <input id="columnWidth" type="number" min="180" max="420" step="1" placeholder="自动适配">
+            </label>
+            <div class="buttons">
+                <button type="button" id="autoWidth">恢复自动</button>
+                <button type="button" id="cancelWidth">取消</button>
+                <button type="submit" class="primary">保存</button>
+            </div>
+        </form>
+    </dialog>
+</body>
+</html>

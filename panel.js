@@ -1,0 +1,355 @@
+import { $, button, favicon, icon, notify, place, preferences, prepareIcons } from './view.js';
+import { initialFolder, panelSize, rowHeight } from './layout.js';
+
+const grid = $('#grid');
+const search = $('#query');
+const menu = $('#menu');
+const dialog = $('dialog');
+const embedded = window !== window.top;
+const nodes = new Map();
+const flies = [];
+let roots = [];
+let current;
+let drag;
+let hoverTimer;
+let editing;
+let busy = false;
+let columnWidth = 0;
+
+async function request(op, fields = {}) {
+    const reply = await chrome.runtime.sendMessage({ op, ...fields });
+    if (reply.error) throw Error(reply.error);
+    return reply.data;
+}
+
+function dismiss() {
+    if (embedded) parent.postMessage('qm:close', '*');
+    else window.close();
+}
+
+function report(error) {
+    notify(error.message || '操作失败，请重新打开面板');
+}
+
+function visit(item, path) {
+    item.path = path;
+    nodes.set(item.id, item);
+    item.children?.forEach(child => visit(child, [...path, item]));
+}
+
+async function reload() {
+    roots = await request('tree');
+    nodes.clear();
+    roots.forEach(root => visit(root, []));
+    current = nodes.get(current?.id) || initialFolder(roots);
+    render();
+}
+
+function navigate(item) {
+    current = item;
+    search.value = '';
+    render();
+}
+
+function layout() {
+    closeFlies();
+    const root = document.documentElement;
+    const row = rowHeight(root.classList.contains('compact'));
+    const inset = embedded ? 16 : 0;
+    const fixedHeader = embedded ? 0 : $('header').offsetHeight;
+    const size = panelSize(grid.childElementCount - 1, innerWidth - inset, innerHeight - inset,
+        row, fixedHeader, columnWidth);
+    root.style.setProperty('--folder-width', (columnWidth || 270) + 'px');
+    root.style.setProperty('--row', row + 'px');
+    root.style.setProperty('--fly-rows', Math.max(1, Math.floor((innerHeight - 48) / row)));
+    const main = $('main');
+    main.style.width = embedded ? size.width + 'px' : '100%';
+    main.style.height = embedded ? size.height + 'px' : '100%';
+    grid.style.setProperty('--column', size.column + 'px');
+    grid.style.setProperty('--list-height', size.tallest + 'px');
+}
+
+function closeFlies(level = 0) {
+    clearTimeout(hoverTimer);
+    for (const { panel, anchor } of flies.splice(level)) {
+        panel.remove();
+        anchor.classList.remove('active');
+    }
+}
+
+function flyout(item, anchor, level) {
+    closeFlies(level);
+    const panel = document.createElement('div');
+    panel.className = 'fly';
+    panel.onmouseenter = () => clearTimeout(hoverTimer);
+    panel.onscroll = () => closeFlies(level + 1);
+    panel.append(...item.children.map(child => rowFor(child, level + 1)));
+    if (!item.children.length) panel.append(button('打开空文件夹', () => navigate(item)));
+    document.body.append(panel);
+    anchor.classList.add('active');
+    const rect = anchor.getBoundingClientRect();
+    place(panel, rect.right - 3, rect.top - 6, rect.left + 3);
+    flies.push({ panel, anchor });
+}
+
+async function openItem(item, newTab = false) {
+    try {
+        await request('open', { id: item.id, newTab });
+        dismiss();
+    } catch (error) { report(error); }
+}
+
+function rowFor(item, level = 0) {
+    const folder = !!item.children;
+    const row = button('', event => {
+        if (folder) navigate(item);
+        else openItem(item, event.ctrlKey || event.metaKey);
+    }, 'item');
+    const name = document.createElement('span');
+    name.textContent = item.title || item.url || '未命名';
+    row.title = [...item.path.map(p => p.title), name.textContent].join(' / ') + (item.url ? '\n' + item.url : '');
+    row.append(folder ? icon('folder') : favicon(item), name);
+    if (folder) row.append(icon('next'));
+    row.onmouseenter = () => {
+        if (!menu.hidden || drag) return;
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(() => {
+            if (folder) flyout(item, row, level);
+            else closeFlies(level);
+        }, 220);
+    };
+    row.onmouseleave = () => clearTimeout(hoverTimer);
+    row.oncontextmenu = event => showMenu(event, item);
+    row.onauxclick = event => {
+        if (event.button === 1 && !folder) openItem(item, true);
+    };
+    bindDrag(row, item, level);
+    return row;
+}
+
+function render() {
+    closeFlies();
+    menu.hidden = true;
+    const nav = $('nav');
+    const term = search.value.trim().toLowerCase();
+    let items = current.children;
+    if (term) {
+        items = [...nodes.values()].filter(item => item.path.length &&
+            [item.title, item.url, ...item.path.map(parent => parent.title)]
+                .some(value => value?.toLowerCase().includes(term)));
+        nav.replaceChildren(button('‹ 返回 ' + current.title, () => navigate(current)), '搜索结果');
+    } else if (current.path.length) {
+        nav.replaceChildren(button('‹ 上一级', () => navigate(current.path.at(-1))), current.title);
+    } else {
+        nav.replaceChildren(...roots.map(root => button(root.title, () => navigate(root),
+            root === (current.path[0] || current) ? 'current' : '')));
+    }
+    const entries = items.map(item => rowFor(item));
+    if (!entries.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty';
+        empty.textContent = term ? '没有匹配的书签' : '文件夹为空，点击「+」收藏网页';
+        entries.push(empty);
+    }
+    $('#count').textContent = items.length + ' 项';
+    grid.replaceChildren(nav, ...entries);
+    $('#viewport').scrollLeft = 0;
+    layout();
+    nav.querySelector('.current')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+async function change(op, fields, text, undo) {
+    if (busy) return;
+    busy = true;
+    try {
+        const result = await request(op, fields);
+        dialog.close();
+        await reload();
+        notify(text, undo && (() => undo(result)));
+    } catch (error) {
+        if (dialog.open) $('#problem').textContent = error.message;
+        else report(error);
+    } finally { busy = false; }
+}
+
+function move(item, parentId, index) {
+    if (item.parentId === parentId && (index === item.index || index === item.index + 1)) return;
+    const original = item.index;
+    const same = parentId === item.parentId;
+    // Chrome 在移除源节点之前计算插入点，撤销向上移动时需越过源节点。
+    const restoreIndex = same && index < original ? original + 1 : original;
+    return change('move', { id: item.id, parentId, index }, '已移动', () =>
+        change('move', { id: item.id, parentId: item.parentId, index: restoreIndex }, '已恢复位置'));
+}
+
+function bindDrag(row, item, level) {
+    if (search.value.trim()) return;
+    row.draggable = !!item.url;
+    row.ondragstart = event => {
+        drag = item;
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('application/x-quietmarks', 'move');
+    };
+    const reset = () => {
+        row.classList.remove('before', 'after', 'inside');
+        clearTimeout(hoverTimer);
+    };
+    row.ondragleave = event => { if (!row.contains(event.relatedTarget)) reset(); };
+    row.ondragover = event => {
+        if (!drag || drag === item) return;
+        event.preventDefault();
+        const mode = item.children ? 'inside' :
+            event.clientY < row.getBoundingClientRect().top + row.offsetHeight / 2 ? 'before' : 'after';
+        if (row.classList.contains(mode)) return;
+        reset();
+        row.classList.add(mode);
+        if (item.children) hoverTimer = setTimeout(() => flyout(item, row, level), 500);
+    };
+    row.ondrop = event => {
+        event.preventDefault();
+        if (!drag || drag === item) return;
+        if (item.children) move(drag, item.id, item.children.length);
+        else move(drag, item.parentId, item.index + Number(row.classList.contains('after')));
+        reset();
+        drag = null;
+    };
+    row.ondragend = () => {
+        drag = null;
+        clearTimeout(hoverTimer);
+        document.querySelectorAll('.inside,.before,.after').forEach(node => node.classList.remove('inside', 'before', 'after'));
+    };
+}
+
+function showMenu(event, item) {
+    event.preventDefault();
+    clearTimeout(hoverTimer);
+    const action = (text, fn, style) => button(text, () => {
+        menu.hidden = true;
+        fn();
+    }, style);
+    menu.replaceChildren();
+    if (item.url) {
+        menu.append(action('在新标签页打开', () => openItem(item, true)),
+            action('复制网址', () => navigator.clipboard.writeText(item.url)
+                .then(() => notify('网址已复制')).catch(() => edit('edit', item))),
+            action('编辑 / 移动', () => edit('edit', item)));
+        if (/^https?:/i.test(item.url)) menu.append(action('删除书签', () =>
+            change('remove', { id: item.id }, '已删除书签', saved =>
+                change('add', { title: saved.title, url: saved.url, parentId: saved.parentId, index: saved.index }, '已恢复书签')), 'danger'));
+    } else {
+        menu.append(action('打开文件夹', () => navigate(item)), action('重命名', () => edit('rename', item)));
+    }
+    menu.append(action('定位到所在文件夹', () => navigate(nodes.get(item.parentId))));
+    menu.hidden = false;
+    place(menu, event.clientX, event.clientY);
+}
+
+function edit(mode, item = {}) {
+    closeFlies();
+    editing = { mode, item };
+    const folder = mode === 'folder' || mode === 'rename';
+    $('h2').textContent = { folder:'新建文件夹', rename:'重命名', add:'收藏网页', edit:'编辑书签' }[mode];
+    $('#problem').textContent = '';
+    $('#name').value = item.title || '';
+    const address = $('#address');
+    address.value = item.url || '';
+    address.disabled = address.parentElement.hidden = folder;
+    const select = $('#destination');
+    select.parentElement.hidden = mode === 'rename';
+    select.replaceChildren();
+    for (const dir of nodes.values()) {
+        if (dir.children) select.add(new Option([...dir.path, dir].map(p => p.title).join(' / '), dir.id));
+    }
+    select.value = item.parentId || current.id;
+    dialog.showModal();
+    $('#name').select();
+}
+
+async function save(event) {
+    event.preventDefault();
+    const { mode, item } = editing;
+    const title = $('#name').value.trim();
+    const parentId = $('#destination').value;
+    const url = $('#address').value.trim();
+    if (!title) {
+        $('#problem').textContent = '请填写名称';
+        return;
+    }
+    if (mode === 'folder') return change('folder', { title, parentId }, '文件夹已创建');
+    if (mode === 'rename') return change('edit', { id: item.id, title }, '已重命名');
+    if (mode === 'add') return change('add', { title, parentId, url }, '已收藏');
+    if (item.title !== title || item.url !== url) {
+        await change('edit', { id: item.id, title, url }, '已保存');
+        if (dialog.open) return;
+    }
+    if (item.parentId !== parentId) move(item, parentId, nodes.get(parentId).children.length);
+    else dialog.close();
+}
+
+function keyboard(event) {
+    if ($('dialog[open]')) return;
+    if (event.key === 'Escape') {
+        if (!menu.hidden) menu.hidden = true;
+        else if (flies.length) closeFlies(flies.length - 1);
+        else if (search.value) navigate(current);
+        else dismiss();
+    }
+    if (event.ctrlKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        search.select();
+    }
+    if (event.target === search && event.key === 'Enter' && !event.isComposing) grid.querySelector('.item')?.click();
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const first = grid.querySelector('.item');
+        const next = event.key === 'ArrowDown' ? 'nextElementSibling' : 'previousElementSibling';
+        if (event.target === search || event.target.classList.contains('item')) {
+            event.preventDefault();
+            const adjacent = event.target === search ? first : event.target[next];
+            (adjacent?.classList.contains('item') ? adjacent : search).focus();
+        }
+    }
+}
+
+async function start(ticket) {
+    await request('claim', { ticket });
+    document.body.classList.toggle('popup', !embedded);
+    document.querySelectorAll('[data-icon]').forEach(node => node.append(icon(node.dataset.icon)));
+    $('#close').onclick = dismiss;
+    $('#add').onclick = async () => edit('add', await request('current').catch(() => ({})));
+    $('#newFolder').onclick = () => edit('folder');
+    $('#cancel').onclick = () => dialog.close();
+    $('form').onsubmit = save;
+    search.oninput = render;
+    $('#viewport').onscroll = () => closeFlies();
+    document.onkeydown = keyboard;
+    document.onpointerdown = event => {
+        if (!menu.contains(event.target)) menu.hidden = true;
+        if (!event.target.closest('.fly,.item,#menu')) closeFlies();
+        if (event.target === document.body && !dialog.open) dismiss();
+    };
+    const main = $('main');
+    columnWidth = await preferences(width => {
+        columnWidth = width;
+        layout();
+    });
+    main.style.visibility = 'hidden';
+    main.hidden = false;
+    await reload();
+    window.onresize = layout;
+    await prepareIcons(grid);
+    main.style.removeProperty('visibility');
+    if (embedded) parent.postMessage('qm:ready', '*');
+    search.focus();
+}
+
+if (embedded) {
+    window.addEventListener('message', function receive(event) {
+        if (event.source !== parent || !event.data?.quietMarksTicket) return;
+        window.removeEventListener('message', receive);
+        start(event.data.quietMarksTicket).catch(report);
+    });
+} else if (location.hash) {
+    const ticket = location.hash.slice(1);
+    history.replaceState(null, '', location.pathname);
+    start(ticket).catch(report);
+}
