@@ -38,12 +38,16 @@ export function button(text, action, className = '') {
     return node;
 }
 
+let iconContext;
 function iconPixels(img) {
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 16;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(img, 0, 0, 16, 16);
-    return canvas.toDataURL();
+    if (!iconContext) {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 16;
+        iconContext = canvas.getContext('2d', { willReadFrequently: true });
+    }
+    iconContext.clearRect(0, 0, 16, 16);
+    iconContext.drawImage(img, 0, 0, 16, 16);
+    return new Uint32Array(iconContext.getImageData(0, 0, 16, 16).data.buffer);
 }
 
 function iconURL(address) {
@@ -55,27 +59,47 @@ function iconURL(address) {
 
 let placeholder;
 const pendingIcons = new WeakMap();
+const cachedIcons = new Map();
+
+function letterIcon(item) {
+    const fallback = document.createElement('b');
+    fallback.className = 'letter';
+    fallback.setAttribute('aria-hidden', 'true');
+    const host = item.url.match(/^https?:\/\/(?:www\.)?([^/?#]+)/i)?.[1] || '';
+    const name = item.title?.trim() || host || item.url || '?';
+    fallback.textContent = String.fromCodePoint(name.codePointAt(0)).toUpperCase();
+    let hash = 0;
+    for (const ch of host || name.slice(0, 32)) hash = (hash * 31 + ch.charCodeAt(0)) | 0;
+    fallback.style.backgroundColor = 'hsl(' + (hash % 360) + ' 48% 40%)';
+    return fallback;
+}
 
 export async function prepareIcons(grid) {
     const pending = [];
     for (const img of grid.querySelectorAll('img')) {
-        if (img.getBoundingClientRect().left >= innerWidth) break;
+        const rect = img.getBoundingClientRect();
+        if (rect.left >= innerWidth) break;
+        if (rect.right <= 0 || !pendingIcons.has(img)) continue;
         img.loading = 'eager';
         pending.push(pendingIcons.get(img));
     }
-    // 仅等首屏，个别图标迟到时保留空位，不阻塞用户操作。
-    await Promise.race([Promise.all(pending), new Promise(resolve => setTimeout(resolve, 120))]);
+    // 只短暂等待首屏，慢图标继续显示首字。
+    if (pending.length) await Promise.race([Promise.all(pending), new Promise(resolve => setTimeout(resolve, 60))]);
 }
 
 export function favicon(item) {
-    const fallback = document.createElement('b');
-    fallback.className = 'letter';
-    fallback.textContent = Array.from(item.title || item.url)[0]?.toUpperCase();
-    if (!/^https?:/i.test(item.url)) return fallback;
+    const cached = cachedIcons.get(item.url);
+    if (cached) {
+        cachedIcons.delete(item.url);
+        cachedIcons.set(item.url, cached);
+        return cached.cloneNode(false);
+    }
+    const fallback = letterIcon(item);
+    if (cached === null || !/^https?:/i.test(item.url)) return fallback;
     const img = new Image(18, 18);
     img.alt = '';
     img.loading = 'lazy';
-    img.style.visibility = 'hidden';
+    fallback.append(img);
     // Chrome 在没有缓存时也可能成功返回通用图标。仅查询扩展内部接口。
     if (!placeholder) {
         const probe = new Image();
@@ -83,23 +107,36 @@ export function favicon(item) {
         placeholder = probe.decode().then(() => iconPixels(probe)).catch(() => null);
     }
     pendingIcons.set(img, new Promise(resolve => {
-        img.onerror = () => {
-            img.replaceWith(fallback);
-            resolve();
-        };
-        img.onload = async () => {
-            const pixels = await placeholder;
-            try {
-                if (pixels && iconPixels(img) === pixels) img.replaceWith(fallback);
-                else img.style.removeProperty('visibility');
-            } catch {
-                img.replaceWith(fallback);
+        function finish(valid) {
+            img.onload = img.onerror = null;
+            pendingIcons.delete(img);
+            if (valid) {
+                img.loading = 'eager';
+                fallback.replaceWith(img);
+            } else img.remove();
+            // 只持有独立图片，避免通过父节点保留整个旧目录和事件处理器。
+            if (!cachedIcons.has(item.url)) {
+                if (cachedIcons.size >= 512) cachedIcons.delete(cachedIcons.keys().next().value);
+                cachedIcons.set(item.url, valid ? img.cloneNode(false) : null);
             }
             resolve();
+        }
+        img.onerror = () => finish(false);
+        img.onload = async () => {
+            const pixels = await placeholder;
+            const known = cachedIcons.get(item.url);
+            if (known !== undefined) return finish(!!known);
+            let valid;
+            try {
+                valid = !pixels || iconPixels(img).some((pixel, index) => pixel !== pixels[index]);
+            } catch {
+                valid = false;
+            }
+            finish(valid);
         };
     }));
     img.src = iconURL(item.url);
-    return img;
+    return fallback;
 }
 
 export function place(node, x, y, alternate) {
@@ -138,7 +175,7 @@ export async function preferences(reflow) {
         compact: true, dark: matchMedia('(prefers-color-scheme: dark)').matches,
         columnWidth: 0, windowColumnWidth: null, nativeColumnWidth: null, fontSize: 14, popupMode: 'window',
         openMode: 'current', keepOpen: true, wheelScroll: true, middleFolder: true,
-        checkDuplicates: true, rememberFolder: false, lastFolderId: null, hoverDelay: 220,
+        checkDuplicates: true, rememberFolder: true, lastFolderId: null, browseState: null, hoverDelay: 220,
     });
     // 旧版只有一个列宽。未设置时继承旧值，显式保存的 0 表示独立使用自动适配。
     display.windowColumnWidth ??= display.columnWidth;
@@ -180,9 +217,7 @@ export async function preferences(reflow) {
         for (const field of widths) changes[field.id] = Number(field.value);
         for (const field of toggles) changes[field.id] = field.checked;
         try {
-            if (display.rememberFolder && !changes.rememberFolder) {
-                await chrome.storage.local.remove('lastFolderId');
-            }
+            if (!changes.rememberFolder) Object.assign(changes, { lastFolderId: null, browseState: null });
             await chrome.storage.local.set(changes);
         } catch {
             $('#settingsError').textContent = '设置未保存，请重试';

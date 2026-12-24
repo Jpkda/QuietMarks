@@ -13,7 +13,9 @@ export function placeFlyout(panel, anchor, parentPanel) {
 
     // 两侧都放不下多列时，优先增加行数，让子菜单纵向滚动。
     if (space < width && panel.firstElementChild) {
-        const column = panel.firstElementChild.offsetWidth + 12;
+        const first = panel.firstElementChild;
+        const style = getComputedStyle(first);
+        const column = first.offsetWidth + parseFloat(style.marginLeft) + parseFloat(style.marginRight);
         const columns = Math.max(1, Math.floor((space - 12) / column));
         const rows = Math.ceil(panel.childElementCount / columns);
         panel.style.gridTemplateRows = `repeat(${rows},max-content)`;

@@ -70,19 +70,30 @@ async function rememberViewport(tab) {
     } });
 }
 
+function findFolder(roots, id) {
+    for (const folder of roots) {
+        if (!folder.children) continue;
+        if (folder.id === id) return folder;
+        const found = findFolder(folder.children, id);
+        if (found) return found;
+    }
+}
+
 async function popupBounds(tab) {
     const key = viewportKey(tab.windowId);
     const [source, tree, settings, saved] = await Promise.all([
         chrome.windows.get(tab.windowId), chrome.bookmarks.getTree(),
         chrome.storage.local.get({
             compact: true, columnWidth: 0, windowColumnWidth: null, fontSize: 14,
-            rememberFolder: false, lastFolderId: null,
+            rememberFolder: true, lastFolderId: null, browseState: null,
         }),
         session.get([key, 'popupFrame']),
     ]);
-    const remembered = settings.rememberFolder && settings.lastFolderId
-        ? await chrome.bookmarks.getChildren(settings.lastFolderId).catch(() => null) : null;
-    const items = remembered ?? initialFolder(tree[0].children)?.children;
+    const roots = tree[0].children;
+    const remember = settings.rememberFolder && !tab.incognito;
+    const state = remember && settings.browseState;
+    const folder = (remember && settings.lastFolderId && findFolder(roots, settings.lastFolderId)) || initialFolder(roots);
+    const count = state?.query && state.folderId === folder?.id ? state.count : folder?.children.length;
     const prior = saved[key];
     const calibrated = prior && prior.width === source.width && prior.height === source.height;
     const measured = viewportInsets(source, tab);
@@ -97,8 +108,9 @@ async function popupBounds(tab) {
     const width = source.width - 2 * (border + 8);
     const height = source.top + source.height - border - 8 - top;
     const frame = saved.popupFrame || { width: 16, height: 39 };
-    const size = panelSize(items?.length ?? 0, width, height - frame.height,
-        rowHeight(settings.compact, settings.fontSize), 0, settings.windowColumnWidth ?? settings.columnWidth);
+    const column = settings.windowColumnWidth ?? settings.columnWidth;
+    const size = panelSize(count ?? 0, width - frame.width, height - frame.height,
+        rowHeight(settings.compact, settings.fontSize), 0, column);
     const outerWidth = Math.min(width, size.width + frame.width);
     return {
         left: right - outerWidth, top, width: outerWidth,

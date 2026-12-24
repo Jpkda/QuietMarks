@@ -16,6 +16,10 @@ const viewport = $('#viewport');
 const nodes = new Map();
 const flies = [];
 const forwardFolders = [];
+const folderPositions = new Map();
+let selectedId;
+let memoryTimer;
+let lastSnapshot;
 let roots = [];
 let current;
 let drag;
@@ -27,6 +31,7 @@ let busy = false;
 let display;
 let pageEntries = [];
 let pageStart = 0;
+let gridSize;
 let searchTimer;
 let renderFrame;
 let lastTerm = '';
@@ -42,6 +47,7 @@ async function request(op, fields = {}) {
 }
 
 function dismiss() {
+    saveBrowseState();
     if (embedded) parent.postMessage('qm:close', '*');
     else window.close();
 }
@@ -95,30 +101,65 @@ async function reload(position, external = false) {
     nodes.clear();
     roots.forEach(root => visit(root, []));
     organizer.reindex();
-    const saved = nodes.get(current?.id ?? (display.rememberFolder ? display.lastFolderId : null));
+    const firstOpen = !current;
+    const saved = nodes.get(current?.id ?? (canRemember() ? display.lastFolderId : null));
     const ancestor = !saved && current?.path.findLast(folder => nodes.has(folder.id));
     current = saved?.children ? saved : nodes.get(ancestor?.id) || initialFolder(roots);
     if (ancestor) {
         forwardFolders.length = 0;
-        rememberFolder();
         position = undefined;
+    }
+    const state = display.browseState;
+    if (firstOpen && canRemember() && state?.folderId === current.id) {
+        search.value = state.query;
+        position = state;
+        forwardFolders.push(...state.forward.filter(id => nodes.get(id)?.children));
+        for (const [id, pos] of state.positions) if (nodes.get(id)?.children) folderPositions.set(id, pos);
     }
     render(position);
 }
 
-function rememberFolder() {
-    if (display.rememberFolder && current) {
-        chrome.storage.local.set({ lastFolderId: current.id }).catch(report);
-    }
+function canRemember() {
+    return display?.rememberFolder && !chrome.extension.inIncognitoContext;
+}
+
+function saveBrowseState() {
+    clearTimeout(memoryTimer);
+    if (!canRemember() || !current) return;
+    const browseState = {
+        ...capturePosition(), folderId: current.id, query: search.value, count: pageEntries.length,
+        forward: forwardFolders.slice(-32), positions: [...folderPositions],
+    };
+    const snapshot = JSON.stringify(browseState);
+    if (snapshot === lastSnapshot) return;
+    lastSnapshot = snapshot;
+    chrome.storage.local.set({ lastFolderId: current.id, browseState }).catch(error => {
+        if (lastSnapshot === snapshot) lastSnapshot = undefined;
+        report(error);
+    });
+}
+
+function scheduleMemory() {
+    if (!canRemember()) return;
+    clearTimeout(memoryTimer);
+    memoryTimer = setTimeout(saveBrowseState, 120);
+}
+
+function rememberPosition() {
+    const { pageStart, left, top, selectedId, anchorId, offset } = capturePosition();
+    folderPositions.delete(current.id);
+    folderPositions.set(current.id, { pageStart, left, top, selectedId, anchorId, offset });
+    if (folderPositions.size > 16) folderPositions.delete(folderPositions.keys().next().value);
 }
 
 function navigate(item, focusId, keepForward = false) {
     if (!item?.children) return;
     if (!keepForward) forwardFolders.length = 0;
+    if (!lastTerm) rememberPosition();
     current = item;
     search.value = '';
-    render(focusId ? { focusId } : undefined);
-    rememberFolder();
+    render(focusId ? { ...folderPositions.get(item.id), focusId } : folderPositions.get(item.id));
+    saveBrowseState();
 }
 
 function goUp() {
@@ -151,18 +192,22 @@ function layoutNative(row, columnWidth) {
     // 以弹出面板实际分配的内容区为准，扣除列表内边距。
     const width = Math.max(1, viewport.clientWidth - 20);
     const height = viewport.clientHeight;
-    const size = nativePageSize(pageEntries.length, width, height, row, columnWidth);
+    const size = nativePageSize(pageEntries.length, width, height, row, columnWidth, pageStart);
     grid.style.setProperty('--page-rows', size.rows);
-    const { capacity } = size;
-    const pages = Math.max(1, Math.ceil(pageEntries.length / capacity));
-    const page = Math.min(pages - 1, Math.max(0, Math.floor(pageStart / capacity)));
+    const { capacity, page, pages } = size;
     pageStart = page * capacity;
     $('#pager').hidden = pages <= 1;
     $('#pageNumber').textContent = (page + 1) + ' / ' + pages;
     $('#previousPage').disabled = page === 0;
     $('#nextPage').disabled = page + 1 >= pages;
-    $('#previousPage').onclick = () => { pageStart -= capacity; layout(); };
-    $('#nextPage').onclick = () => { pageStart += capacity; layout(); };
+    function turn(offset) {
+        selectedId = undefined;
+        pageStart += offset;
+        layout();
+        saveBrowseState();
+    }
+    $('#previousPage').onclick = () => turn(-capacity);
+    $('#nextPage').onclick = () => turn(capacity);
     const visible = pageEntries.slice(pageStart, pageStart + capacity);
     grid.replaceChildren($('nav'), ...rowsFor(visible));
     return size;
@@ -182,8 +227,9 @@ function layout() {
     const size = native ? layoutNative(row, columnWidth)
         : panelSize(Math.max(1, pageEntries.length), innerWidth - inset, innerHeight - inset - toolbarHeight,
             row, fixedHeader, columnWidth);
-    root.classList.toggle('icons-only', size.column < 80);
-    root.classList.toggle('narrow', size.column < 160);
+    const available = Math.min(size.column, columnWidth || Infinity);
+    root.classList.toggle('short-title', available < 100);
+    root.classList.toggle('narrow', available < 160);
     root.style.setProperty('--folder-width', (columnWidth || 270) + 'px');
     root.style.setProperty('--row', row + 'px');
     root.style.setProperty('--fly-rows', Math.max(1, Math.floor((innerHeight - 48) / row)));
@@ -191,7 +237,9 @@ function layout() {
     main.style.width = embedded ? size.width + 'px' : '100%';
     main.style.height = embedded ? size.height + toolbarHeight + 'px' : '100%';
     grid.style.setProperty('--column', size.column + 'px');
+    grid.style.setProperty('--row', (size.rowSize || row) + 'px');
     grid.style.setProperty('--list-height', size.tallest + 'px');
+    gridSize = size;
 }
 
 function closeFlies(level = 0) {
@@ -203,6 +251,7 @@ function closeFlies(level = 0) {
 }
 
 function onListScroll(container, level) {
+    scheduleMemory();
     const fly = flies[level];
     // 恢复目录时也会异步收到滚动事件，此时锚点已经按恢复后的坐标定位。
     if (fly && fly.left === container.scrollLeft && fly.top === container.scrollTop) return;
@@ -232,6 +281,8 @@ function flyout(item, anchor, level) {
 }
 
 async function openItem(item, target) {
+    selectedId = item.id;
+    saveBrowseState();
     try {
         await request('open', { id: item.id, target });
         if (target !== 'background' || !display.keepOpen) dismiss();
@@ -310,8 +361,13 @@ function rowFor(item, level = 0) {
 }
 
 function capturePosition(focusId) {
-    const index = [...grid.querySelectorAll('.item')].findIndex(row => row.dataset.id === focusId);
+    const index = focusId ? [...grid.querySelectorAll('.item')].findIndex(row => row.dataset.id === focusId) : -1;
+    const scroll = native || !gridSize ? 0 : viewport.scrollLeft / gridSize.column;
+    const column = Math.round(scroll);
+    // 第一列首格为导航。用书签 ID 和列内偏移恢复不同尺寸下的可见区域。
+    const anchor = native ? pageStart : Math.max(0, column * (gridSize?.rows ?? 1) - 1);
     return {
+        selectedId, anchorId: pageEntries[anchor]?.id, offset: scroll - column,
         pageStart, left: viewport.scrollLeft, top: viewport.scrollTop, index,
         folders: flies.map(({ panel }) => ({
             id: panel.dataset.folderId, left: panel.scrollLeft, top: panel.scrollTop,
@@ -319,9 +375,17 @@ function capturePosition(focusId) {
     };
 }
 
-function restorePosition(position) {
-    viewport.scrollLeft = position.left ?? 0;
+function restoreScroll(position) {
+    const anchor = !native && position.anchorId ? pageEntries.findIndex(item => item.id === position.anchorId) : -1;
+    if (anchor >= 0) {
+        const column = Math.floor((anchor + 1) / gridSize.rows);
+        viewport.scrollLeft = (column + (position.offset ?? 0)) * gridSize.column;
+    } else viewport.scrollLeft = position.left ?? 0;
     viewport.scrollTop = position.top ?? 0;
+}
+
+function restorePosition(position) {
+    restoreScroll(position);
     const rows = grid.querySelectorAll('.item');
     if (position.focusId) {
         const row = [...rows].find(row => row.dataset.id === position.focusId);
@@ -371,7 +435,7 @@ function scheduleSearch(event) {
     if (event.isComposing) return;
     const term = search.value.trim().toLowerCase();
     if (term === lastTerm) return;
-    if (!term) render();
+    if (!term) render(folderPositions.get(current.id));
     else searchTimer = setTimeout(() => render(), 100);
 }
 
@@ -382,6 +446,8 @@ function render(position) {
     menu.hidden = true;
     const nav = $('nav');
     const term = search.value.trim().toLowerCase();
+    if (term && !lastTerm && !position) rememberPosition();
+    selectedId = position?.focusId ?? position?.selectedId;
     lastTerm = term;
     let items = current.children;
     if (term) {
@@ -413,15 +479,17 @@ function render(position) {
     batch.sync();
     $('#count').textContent = items.length + ' 项';
     if (native) {
-        pageStart = position?.focusId ? items.findIndex(item => item.id === position.focusId)
-            : position?.pageStart ?? 0;
+        const anchor = position?.focusId || position?.anchorId;
+        const index = anchor ? items.findIndex(item => item.id === anchor) : -1;
+        pageStart = index >= 0 ? index : position?.pageStart ?? 0;
     } else {
         renderResults(nav, position);
-        viewport.scrollLeft = position?.left ?? 0;
+        if (!position) viewport.scrollLeft = 0;
     }
     layout();
     if (position) restorePosition(position);
     else nav.querySelector('.current')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    scheduleMemory();
 }
 
 async function runChange(task, position = capturePosition()) {
@@ -444,29 +512,42 @@ async function runChange(task, position = capturePosition()) {
     }
 }
 
-function change(op, fields, text, undo) {
+function change(op, fields, text, undo, edits) {
     const editor = dialog.open ? editing : null;
     const position = editor?.position ?? capturePosition(fields.id);
-    if (op === 'edit' && editor) {
+    if ((op === 'edit' || edits) && editor) {
         const { title, url, parentId } = editor.item;
-        fields = { ...fields, expectedTitle: title, expectedUrl: url, expectedParentId: parentId };
+        const expected = { expectedTitle: title, expectedUrl: url, expectedParentId: parentId };
+        if (edits) edits = { ...edits, ...expected };
+        else fields = { ...fields, ...expected };
     }
     return runChange(async () => {
-        const result = await request(op, fields);
+        const updated = edits && await request('edit', edits);
+        let result;
+        try {
+            result = await request(op, updated ? { ...fields, expectedUrl: updated.url } : fields);
+        } catch (error) {
+            if (!updated) throw error;
+            if (dialog.open && editor === editing) dialog.close();
+            notify('修改已保存，移动失败。' + error.message);
+            return;
+        }
         if (dialog.open && editor === editing) dialog.close();
         if (fields.parentId && ['add', 'folder', 'move'].includes(op)) organizer.remember(fields.parentId);
         notify(text, undo && (() => undo(result)));
     }, position);
 }
 
-function move(item, parentId, index) {
+function move(item, parentId, index, edits) {
     if (item.parentId === parentId && (index === item.index || index === item.index + 1)) return;
     const original = item.index;
     const same = parentId === item.parentId;
     // Chrome 在移除源节点之前计算插入点，撤销向上移动时需越过源节点。
     const restoreIndex = same && index < original ? original + 1 : original;
-    return change('move', { id: item.id, parentId, index, expectedParentId: item.parentId }, '已移动', () =>
-        change('move', { id: item.id, parentId: item.parentId, index: restoreIndex, expectedParentId: parentId }, '已恢复位置'));
+    const destination = { id: item.id, parentId, index, expectedParentId: item.parentId };
+    const restore = { id: item.id, parentId: item.parentId, index: restoreIndex, expectedParentId: parentId };
+    return change('move', destination, edits ? '已保存并移动，撤销仅恢复位置' : '已移动',
+        () => change('move', restore, '已恢复位置'), edits);
 }
 
 /* 原单书签拖动逻辑由 drag.js 统一接管。
@@ -611,12 +692,10 @@ async function save(event) {
     if (mode === 'folder') return change('folder', { title, parentId }, '文件夹已创建');
     if (mode === 'rename') return change('edit', { id: item.id, title }, '已重命名');
     if (mode === 'add') return change('add', { title, parentId, url }, '已收藏');
-    if (item.title !== title || item.url !== url) {
-        const saved = await change('edit', { id: item.id, title, url }, '已保存');
-        if (!saved || dialog.open) return;
-    }
-    if (item.parentId !== parentId) move(item, parentId, nodes.get(parentId).children.length);
-    else dialog.close();
+    const edits = item.title !== title || item.url !== url ? { id: item.id, title, url } : null;
+    if (item.parentId !== parentId) return move(item, parentId, nodes.get(parentId).children.length, edits);
+    if (edits) return change('edit', edits, '已保存');
+    dialog.close();
 }
 
 function keyboard(event) {
@@ -700,7 +779,7 @@ async function start(ticket) {
             activePanel.newValue?.documentId !== documentId) dismiss();
     });
     document.body.classList.toggle('popup', !embedded);
-    if (!embedded && bounds) await positionPopup(bounds);
+    const positioning = !embedded && bounds ? positionPopup(bounds) : null;
     document.querySelectorAll('[data-icon]').forEach(node => node.append(icon(node.dataset.icon)));
     $('#close').onclick = dismiss;
     $('#multiSelect').onclick = batch.toggle;
@@ -742,8 +821,18 @@ async function start(ticket) {
     const main = $('main');
     display = await preferences(settings => {
         display = settings;
-        rememberFolder();
+        if (!canRemember()) {
+            lastSnapshot = undefined;
+            folderPositions.clear();
+        }
         render(capturePosition());
+    });
+    await positioning;
+    window.addEventListener('pagehide', saveBrowseState);
+    document.addEventListener('focusin', event => {
+        if (!event.target.matches('.item') || batch.active()) return;
+        selectedId = event.target.dataset.id;
+        scheduleMemory();
     });
     installScrolling(viewport, {
         enabled: () => display.wheelScroll,
@@ -754,11 +843,17 @@ async function start(ticket) {
     main.hidden = false;
     watchBookmarks();
     await reload();
-    window.onresize = layout;
+    window.onresize = () => {
+        const position = capturePosition();
+        layout();
+        restoreScroll(position);
+        scheduleMemory();
+    };
     await prepareIcons(grid);
     main.style.removeProperty('visibility');
     if (embedded) parent.postMessage('qm:ready', '*');
-    search.focus({ preventScroll: true });
+    const selected = selectedId && document.querySelector('.item[data-id="' + CSS.escape(selectedId) + '"]');
+    (selected || search).focus({ preventScroll: true });
 }
 
 if (embedded) {

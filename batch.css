@@ -17,8 +17,8 @@ main.selecting { grid-template-rows:auto auto minmax(0,1fr) }
     content:'✓'; font:600 12px/12px system-ui; text-align:center;
     color:var(--paper); background:var(--accent); border-color:var(--accent);
 }
-.icons-only .selecting .item[aria-pressed]::before { display:none }
-.icons-only .selecting .item[aria-pressed=true] { box-shadow:inset 0 0 0 2px var(--accent) }
+.short-title .selecting .item[aria-pressed]::before { display:none }
+.short-title .selecting .item[aria-pressed=true] { box-shadow:inset 0 0 0 2px var(--accent) }
 .batch-confirm { max-width:360px }
 .batch-confirm .danger { color:white; background:#ae323c }
 @container (width < 460px) {

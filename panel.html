@@ -82,7 +82,7 @@
                 <label><input type="checkbox" id="wheelScroll">滚轮横向浏览，原生弹出时翻页</label>
                 <label><input type="checkbox" id="middleFolder">中键打开文件夹内的书签（不含子文件夹）</label>
                 <label><input type="checkbox" id="checkDuplicates">添加书签时检查重复网址</label>
-                <label><input type="checkbox" id="rememberFolder">下次打开时回到上次浏览的文件夹</label>
+                <label><input type="checkbox" id="rememberFolder">记住目录、搜索词、浏览位置和上次选中的书签</label>
                 <label>悬停展开文件夹的延迟（毫秒）
                     <input type="number" id="hoverDelay" min="0" max="3000" required>
                 </label>
@@ -107,18 +107,18 @@
                 </label>
             </div>
             <fieldset class="widths">
-                <legend>每列宽度（50–420 px）</legend>
+                <legend>目标列宽（36–420 px）</legend>
                 <label for="windowColumnWidth">独立窗口</label>
-                <input id="windowColumnWidth" type="number" min="50" max="420" placeholder="自动适配">
+                <input id="windowColumnWidth" type="number" min="36" max="420" placeholder="自动适配">
                 <button type="button" aria-label="独立窗口自动列宽">自动</button>
                 <label for="nativeColumnWidth">原生弹出</label>
-                <input id="nativeColumnWidth" type="number" min="50" max="420" placeholder="自动适配">
+                <input id="nativeColumnWidth" type="number" min="36" max="420" placeholder="自动适配">
                 <button type="button" aria-label="原生弹出自动列宽">自动</button>
                 <label for="columnWidth">网页浮层</label>
-                <input id="columnWidth" type="number" min="50" max="420" placeholder="自动适配">
+                <input id="columnWidth" type="number" min="36" max="420" placeholder="自动适配">
                 <button type="button" aria-label="网页浮层自动列宽">自动</button>
             </fieldset>
-            <small>各项留空为自动。小于 80 px 时只显示图标，悬停查看名称。</small>
+            <small>留空自动适配。所有列均显示紧凑图标和单行标题，悬停可看全名。</small>
             <div class="buttons">
                 <button type="button" id="cancelSettings">取消</button>
                 <button type="submit" class="primary">保存</button>
