@@ -27,7 +27,7 @@
             <button id="add" class="primary" title="收藏当前网页" aria-label="收藏当前网页"><i data-icon="plus"></i></button>
             <button id="newFolder" title="新建文件夹" aria-label="新建文件夹"><i data-icon="folder"></i></button>
             <!-- 主题与排列密度已移至显示设置 -->
-            <button id="settingsButton" title="显示设置" aria-label="显示设置"><i data-icon="settings"></i></button>
+            <button id="settingsButton" title="显示与操作设置" aria-label="显示与操作设置"><i data-icon="settings"></i></button>
             <button id="close" title="关闭 (Esc)" aria-label="关闭"><i data-icon="close"></i></button>
         </header>
         <section id="viewport" aria-label="书签列表">
@@ -42,13 +42,47 @@
             <label>名称<input id="name" maxlength="1024" required autocomplete="off"></label>
             <label>网址<input id="address" type="url" required autocomplete="off" spellcheck="false"></label>
             <label>所在文件夹<select id="destination"></select></label>
+            <div id="duplicate" hidden>
+                <div role="status"></div>
+                <button type="button" id="locateExisting">定位书签</button>
+                <button type="button" id="editExisting">编辑已有书签</button>
+            </div>
             <div id="problem" class="danger" role="alert"></div>
             <div class="buttons"><button type="button" id="cancel">取消</button><button type="submit" class="primary">保存</button></div>
         </form>
     </dialog>
+    <dialog id="openFolderDialog" aria-labelledby="openFolderTitle">
+        <form method="dialog">
+            <h2 id="openFolderTitle">批量打开书签</h2>
+            <p></p>
+            <div class="buttons">
+                <button value="cancel" autofocus>取消</button>
+                <button value="open" class="primary">全部打开</button>
+            </div>
+        </form>
+    </dialog>
     <dialog id="settingsDialog" aria-labelledby="settingsTitle">
         <form>
-            <h2 id="settingsTitle">显示设置</h2>
+            <h2 id="settingsTitle">设置</h2>
+            <details id="operations">
+                <summary>操作设置</summary>
+                <label>单击书签时
+                    <select id="openMode">
+                        <option value="current">在当前标签页打开</option>
+                        <option value="foreground">在新标签页打开并切换</option>
+                        <option value="background">在后台标签页打开</option>
+                    </select>
+                </label>
+                <label><input type="checkbox" id="keepOpen">后台打开书签时保留面板</label>
+                <label><input type="checkbox" id="wheelScroll">滚轮横向浏览，原生弹出时翻页</label>
+                <label><input type="checkbox" id="middleFolder">中键打开文件夹内的书签（不含子文件夹）</label>
+                <label><input type="checkbox" id="checkDuplicates">添加书签时检查重复网址</label>
+                <label><input type="checkbox" id="rememberFolder">下次打开时回到上次浏览的文件夹</label>
+                <label>悬停展开文件夹的延迟（毫秒）
+                    <input type="number" id="hoverDelay" min="0" max="3000" required>
+                </label>
+            </details>
+            <h3>显示设置</h3>
             <label>Chrome 内置页和受限页面
                 <select id="popupMode">
                     <option value="window">独立窗口</option>

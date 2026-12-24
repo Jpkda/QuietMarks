@@ -1,5 +1,7 @@
-import { $, button, favicon, icon, notify, place, preferences, prepareIcons } from './view.js';
+import { $, button, favicon, icon, notify, preferences, prepareIcons } from './view.js';
 import { initialFolder, nativePageSize, panelSize, rowHeight } from './layout.js';
+import { hoverDelay, installScrolling, placeFlyout } from './pointer.js';
+import { createMenus } from './menus.js';
 
 const grid = $('#grid');
 const search = $('#query');
@@ -10,6 +12,7 @@ const native = !embedded && location.hash.startsWith('#native-');
 const viewport = $('#viewport');
 const nodes = new Map();
 const flies = [];
+const forwardFolders = [];
 let roots = [];
 let current;
 let drag;
@@ -41,18 +44,54 @@ function visit(item, path) {
     item.children?.forEach(child => visit(child, [...path, item]));
 }
 
-async function reload() {
+async function reload(position) {
     roots = await request('tree');
     nodes.clear();
     roots.forEach(root => visit(root, []));
-    current = nodes.get(current?.id) || initialFolder(roots);
-    render();
+    const saved = nodes.get(current?.id ?? (display.rememberFolder ? display.lastFolderId : null));
+    current = saved?.children ? saved : initialFolder(roots);
+    render(position);
 }
 
-function navigate(item) {
+function rememberFolder() {
+    if (display.rememberFolder && current) {
+        chrome.storage.local.set({ lastFolderId: current.id }).catch(report);
+    }
+}
+
+function navigate(item, focusId, keepForward = false) {
+    if (!item?.children) return;
+    if (!keepForward) forwardFolders.length = 0;
     current = item;
     search.value = '';
-    render();
+    render(focusId ? { focusId } : undefined);
+    rememberFolder();
+}
+
+function goUp() {
+    if (search.value) {
+        navigate(current, null, true);
+    } else if (current.path.length) {
+        forwardFolders.push(current.id);
+        navigate(current.path.at(-1), current.id, true);
+    }
+}
+
+function sideButton(event) {
+    if (event.button !== 3 && event.button !== 4) return;
+    event.preventDefault();
+    // 只在松开时导航，避免 mouseup 和 auxclick 各执行一次。
+    if (event.type !== 'mouseup' || $('dialog[open]') || drag) return;
+    if (event.button === 3) goUp();
+    else if (forwardFolders.length) navigate(nodes.get(forwardFolders.pop()), null, true);
+}
+
+function turnPage(direction) {
+    const button = $(direction < 0 ? '#previousPage' : '#nextPage');
+    if (!native || $('#pager').hidden || button.disabled) return false;
+    menu.hidden = true;
+    button.click();
+    return true;
 }
 
 function layoutNative(row, columnWidth) {
@@ -63,7 +102,7 @@ function layoutNative(row, columnWidth) {
     grid.style.setProperty('--page-rows', size.rows);
     const { capacity } = size;
     const pages = Math.ceil(pageEntries.length / capacity);
-    const page = Math.floor(pageStart / capacity);
+    const page = Math.min(pages - 1, Math.max(0, Math.floor(pageStart / capacity)));
     pageStart = page * capacity;
     $('#pager').hidden = pages <= 1;
     $('#pageNumber').textContent = (page + 1) + ' / ' + pages;
@@ -108,12 +147,21 @@ function closeFlies(level = 0) {
     }
 }
 
+function onListScroll(container, level) {
+    const fly = flies[level];
+    // 恢复目录时也会异步收到滚动事件，此时锚点已经按恢复后的坐标定位。
+    if (fly && fly.left === container.scrollLeft && fly.top === container.scrollTop) return;
+    menu.hidden = true;
+    closeFlies(level);
+}
+
 function flyout(item, anchor, level) {
     closeFlies(level);
     const panel = document.createElement('div');
     panel.className = 'fly';
+    panel.dataset.folderId = item.id;
     panel.onmouseenter = () => clearTimeout(hoverTimer);
-    panel.onscroll = () => closeFlies(level + 1);
+    panel.onscroll = () => onListScroll(panel, level + 1);
     panel.append(...item.children.map(child => rowFor(child, level + 1)));
     if (native) {
         // 限制子菜单列数，超长目录可直接用滚轮向下浏览。
@@ -123,48 +171,118 @@ function flyout(item, anchor, level) {
     if (!item.children.length) panel.append(button('打开空文件夹', () => navigate(item)));
     document.body.append(panel);
     anchor.classList.add('active');
-    const rect = anchor.getBoundingClientRect();
-    place(panel, rect.right - 3, rect.top - 6, rect.left + 3);
-    flies.push({ panel, anchor });
+    placeFlyout(panel, anchor, flies[level - 1]?.panel);
+    const parent = flies[level - 1]?.panel ?? viewport;
+    flies.push({ panel, anchor, left: parent.scrollLeft, top: parent.scrollTop });
 }
 
-async function openItem(item, newTab = false) {
+async function openItem(item, target) {
     try {
-        await request('open', { id: item.id, newTab });
-        dismiss();
+        await request('open', { id: item.id, target });
+        if (target !== 'background' || !display.keepOpen) dismiss();
     } catch (error) { report(error); }
+}
+
+async function openFolder(item) {
+    const links = item.children.filter(child => /^https?:\/\//i.test(child.url));
+    if (!links.length) return notify('此文件夹下没有可直接打开的网页');
+    if (links.length > 10) {
+        const prompt = $('#openFolderDialog');
+        prompt.querySelector('p').textContent = '在后台打开此文件夹下的 ' + links.length + ' 个网页？';
+        prompt.returnValue = '';
+        prompt.showModal();
+        await new Promise(resolve => prompt.addEventListener('close', resolve, { once: true }));
+        if (prompt.returnValue !== 'open') return;
+    }
+    let failed = 0;
+    for (const link of links) {
+        try {
+            await request('open', { id: link.id, target: 'background' });
+        } catch { failed++; }
+    }
+    if (failed) notify(failed + ' 个书签打开失败');
+    else if (!display.keepOpen) dismiss();
 }
 
 function rowFor(item, level = 0) {
     const folder = !!item.children;
     const row = button('', event => {
         if (folder) navigate(item);
-        else openItem(item, event.ctrlKey || event.metaKey);
+        else openItem(item, event.ctrlKey || event.metaKey ? 'foreground' : display.openMode);
     }, 'item');
+    row.dataset.id = item.id;
     const name = document.createElement('span');
     name.textContent = item.title || item.url || '未命名';
     row.setAttribute('aria-label', name.textContent);
     row.title = [...item.path.map(p => p.title), name.textContent].join(' / ') + (item.url ? '\n' + item.url : '');
     row.append(folder ? icon('folder') : favicon(item), name);
-    if (folder) row.append(icon('next'));
-    row.onmouseenter = () => {
+    if (folder) {
+        const count = document.createElement('small');
+        count.className = 'folder-count';
+        count.textContent = item.children.filter(child => child.url).length;
+        row.title += '（' + count.textContent + ' 个直属书签）';
+        row.setAttribute('aria-label', row.title);
+        row.append(count, icon('next'));
+    }
+    row.onmouseenter = event => {
         if (!menu.hidden || drag) return;
         clearTimeout(hoverTimer);
         hoverTimer = setTimeout(() => {
             if (folder) flyout(item, row, level);
             else closeFlies(level);
-        }, 220);
+        }, hoverDelay(event, flies[level]?.panel, display.hoverDelay));
     };
     row.onmouseleave = () => clearTimeout(hoverTimer);
     row.oncontextmenu = event => showMenu(event, item);
-    row.onauxclick = event => {
-        if (event.button === 1 && !folder) openItem(item, true);
-    };
+    if (!folder || display.middleFolder) {
+        row.onmousedown = event => {
+            if (event.button === 1) event.preventDefault();
+        };
+        row.onauxclick = event => {
+            if (event.button !== 1) return;
+            event.preventDefault();
+            if (folder) openFolder(item);
+            else openItem(item, 'background');
+        };
+    }
     bindDrag(row, item, level);
     return row;
 }
 
-function render() {
+function capturePosition(focusId) {
+    const index = [...grid.querySelectorAll('.item')].findIndex(row => row.dataset.id === focusId);
+    return {
+        pageStart, left: viewport.scrollLeft, top: viewport.scrollTop, index,
+        folders: flies.map(({ panel }) => ({
+            id: panel.dataset.folderId, left: panel.scrollLeft, top: panel.scrollTop,
+        })),
+    };
+}
+
+function restorePosition(position) {
+    viewport.scrollLeft = position.left ?? 0;
+    viewport.scrollTop = position.top ?? 0;
+    const rows = grid.querySelectorAll('.item');
+    if (position.focusId) {
+        const row = [...rows].find(row => row.dataset.id === position.focusId);
+        row?.focus({ preventScroll: true });
+        row?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        return;
+    }
+    if (position.index >= 0) rows[Math.min(position.index, rows.length - 1)]?.focus({ preventScroll: true });
+    let parent = grid;
+    for (const folder of position.folders ?? []) {
+        const anchor = [...parent.children].find(row => row.dataset.id === folder.id);
+        const item = nodes.get(folder.id);
+        if (!anchor || !item?.children) break;
+        flyout(item, anchor, flies.length);
+        parent = flies.at(-1).panel;
+        parent.scrollLeft = folder.left;
+        parent.scrollTop = folder.top;
+    }
+}
+
+function render(position) {
     closeFlies();
     menu.hidden = true;
     const nav = $('nav');
@@ -178,7 +296,7 @@ function render() {
         back.title = '返回 ' + current.title;
         nav.replaceChildren(back, '搜索结果');
     } else if (current.path.length) {
-        const back = button('‹ 上一级', () => navigate(current.path.at(-1)));
+        const back = button('‹ 上一级', goUp);
         back.title = '返回上一级';
         nav.replaceChildren(back, current.title);
     } else {
@@ -202,22 +320,25 @@ function render() {
     $('#count').textContent = items.length + ' 项';
     if (native) {
         pageEntries = entries;
-        pageStart = 0;
+        pageStart = position?.focusId ? items.findIndex(item => item.id === position.focusId)
+            : position?.pageStart ?? 0;
     } else {
         grid.replaceChildren(nav, ...entries);
-        viewport.scrollLeft = 0;
+        viewport.scrollLeft = position?.left ?? 0;
     }
     layout();
-    nav.querySelector('.current')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (position) restorePosition(position);
+    else nav.querySelector('.current')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 async function change(op, fields, text, undo) {
     if (busy) return;
     busy = true;
     try {
+        const position = dialog.open ? editing.position : capturePosition(fields.id);
         const result = await request(op, fields);
         dialog.close();
-        await reload();
+        await reload(position);
         notify(text, undo && (() => undo(result)));
     } catch (error) {
         if (dialog.open) $('#problem').textContent = error.message;
@@ -263,16 +384,23 @@ function bindDrag(row, item, level) {
         if (!drag || drag === item) return;
         if (item.children) move(drag, item.id, item.children.length);
         else move(drag, item.parentId, item.index + Number(row.classList.contains('after')));
-        reset();
-        drag = null;
+        resetDrag();
     };
-    row.ondragend = () => {
-        drag = null;
-        clearTimeout(hoverTimer);
-        document.querySelectorAll('.inside,.before,.after').forEach(node => node.classList.remove('inside', 'before', 'after'));
-    };
+    row.ondragend = resetDrag;
 }
 
+function resetDrag() {
+    drag = null;
+    clearTimeout(hoverTimer);
+    document.querySelectorAll('.inside,.before,.after').forEach(node => node.classList.remove('inside', 'before', 'after'));
+}
+
+const showMenu = createMenus({
+    openItem, edit, change, request, navigate, nodes, current: () => current,
+    cancelHover: () => clearTimeout(hoverTimer),
+});
+
+/* 旧版右键菜单，现由 menus.js 统一处理。
 function showMenu(event, item) {
     event.preventDefault();
     clearTimeout(hoverTimer);
@@ -282,7 +410,7 @@ function showMenu(event, item) {
     }, style);
     menu.replaceChildren();
     if (item.url) {
-        menu.append(action('在新标签页打开', () => openItem(item, true)),
+        menu.append(action('在新标签页打开', () => openItem(item, 'foreground')),
             action('复制网址', () => navigator.clipboard.writeText(item.url)
                 .then(() => notify('网址已复制')).catch(() => edit('edit', item))),
             action('编辑 / 移动', () => edit('edit', item)));
@@ -296,17 +424,48 @@ function showMenu(event, item) {
     menu.hidden = false;
     place(menu, event.clientX, event.clientY);
 }
+*/
+
+function updateDuplicate() {
+    const notice = $('#duplicate');
+    const submit = dialog.querySelector('[type=submit]');
+    notice.hidden = true;
+    submit.textContent = '保存';
+    if (editing.mode !== 'add' || !display.checkDuplicates) return;
+    let url;
+    try {
+        url = new URL($('#address').value.trim()).href;
+    } catch { return; }
+    for (const item of nodes.values()) {
+        if (item.url !== url) continue;
+        const path = item.path.map(folder => folder.title).join(' / ');
+        notice.querySelector('[role=status]').textContent = '已收藏在 ' + path + ' · ' + (item.title || item.url);
+        $('#locateExisting').onclick = () => {
+            dialog.close();
+            navigate(nodes.get(item.parentId), item.id);
+        };
+        $('#editExisting').onclick = () => {
+            dialog.close();
+            edit('edit', item);
+        };
+        notice.hidden = false;
+        submit.textContent = '再次收藏';
+        break;
+    }
+}
 
 function edit(mode, item = {}) {
+    editing = { mode, item, position: capturePosition(item.id) };
     closeFlies();
-    editing = { mode, item };
     const folder = mode === 'folder' || mode === 'rename';
-    $('h2').textContent = { folder:'新建文件夹', rename:'重命名', add:'收藏网页', edit:'编辑书签' }[mode];
+    const moving = mode === 'move';
+    $('h2').textContent = { folder:'新建文件夹', rename:'重命名', add:'收藏网页', edit:'编辑书签', move:'移动书签' }[mode];
     $('#problem').textContent = '';
     $('#name').value = item.title || '';
+    $('#name').readOnly = moving;
     const address = $('#address');
     address.value = item.url || '';
-    address.disabled = address.parentElement.hidden = folder;
+    address.disabled = address.parentElement.hidden = folder || moving;
     const select = $('#destination');
     select.parentElement.hidden = mode === 'rename';
     select.replaceChildren();
@@ -314,8 +473,10 @@ function edit(mode, item = {}) {
         if (dir.children) select.add(new Option([...dir.path, dir].map(p => p.title).join(' / '), dir.id));
     }
     select.value = item.parentId || current.id;
+    updateDuplicate();
     dialog.showModal();
-    $('#name').select();
+    if (moving) select.focus();
+    else $('#name').select();
 }
 
 async function save(event) {
@@ -324,6 +485,10 @@ async function save(event) {
     const title = $('#name').value.trim();
     const parentId = $('#destination').value;
     const url = $('#address').value.trim();
+    if (mode === 'move') {
+        if (item.parentId === parentId) return dialog.close();
+        return move(item, parentId, nodes.get(parentId).children.length);
+    }
     if (!title) {
         $('#problem').textContent = '请填写名称';
         return;
@@ -385,7 +550,13 @@ async function positionPopup(target) {
     const height = Math.min(target.height, bottomEdge - top);
     const desired = { left, top, width, height };
     if (Object.entries(desired).some(([key, value]) => Math.abs(popup[key] - value) >= 2)) {
-        await chrome.windows.update(popup.id, desired);
+        try {
+            await chrome.windows.update(popup.id, desired);
+        } catch (error) {
+            // 系统拒绝目标尺寸时，沿用已创建的窗口，仍然展示书签。
+            if (!/bounds|visible screen/i.test(error.message)) throw error;
+            return;
+        }
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     }
 }
@@ -405,10 +576,25 @@ async function start(ticket) {
     $('#newFolder').onclick = () => edit('folder');
     $('#cancel').onclick = () => dialog.close();
     $('form').onsubmit = save;
-    search.oninput = render;
-    viewport.onscroll = () => closeFlies();
+    $('#address').oninput = updateDuplicate;
+    search.oninput = () => render();
+    viewport.onscroll = () => onListScroll(viewport, 0);
+    for (const type of ['mousedown', 'mouseup', 'auxclick']) {
+        document.addEventListener(type, sideButton);
+    }
+    document.oncontextmenu = event => {
+        if (event.target.closest('#viewport,.fly') && !event.target.closest('input,select,button')) {
+            showMenu(event);
+        }
+    };
+    // 跨页拖动会移除源行，浏览器可能不再向它发送 dragend。
+    document.addEventListener('drop', () => { if (drag) resetDrag(); });
+    document.addEventListener('pointermove', event => {
+        if (drag && !event.buttons) resetDrag();
+    });
     document.onkeydown = keyboard;
     document.onpointerdown = event => {
+        if (event.button === 3 || event.button === 4) return;
         if (!menu.contains(event.target)) menu.hidden = true;
         if (!event.target.closest('.fly,.item,#menu')) closeFlies();
         if (event.target === document.body && !dialog.open) dismiss();
@@ -416,7 +602,13 @@ async function start(ticket) {
     const main = $('main');
     display = await preferences(settings => {
         display = settings;
-        layout();
+        rememberFolder();
+        render(capturePosition());
+    });
+    installScrolling(viewport, {
+        enabled: () => display.wheelScroll,
+        turnPage,
+        dragging: () => !!drag,
     });
     main.style.visibility = 'hidden';
     main.hidden = false;

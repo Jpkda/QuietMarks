@@ -19,7 +19,7 @@ async function mountPanel(url, ticket) {
     const shadow = host.attachShadow({ mode: 'closed' });
     const frame = document.createElement('iframe');
     frame.title = '静屿书签';
-    frame.allow = 'clipboard-write';
+    frame.allow = 'clipboard-write; clipboard-read';
     // 保持 iframe 参与渲染，避免浏览器暂停首屏图标解码。
     frame.style.cssText = 'display:block;border:0;width:100%;height:100%;color-scheme:normal;opacity:0;';
     const origin = new URL(url).origin;
@@ -74,10 +74,15 @@ async function popupBounds(tab) {
     const key = viewportKey(tab.windowId);
     const [source, tree, settings, saved] = await Promise.all([
         chrome.windows.get(tab.windowId), chrome.bookmarks.getTree(),
-        chrome.storage.local.get({ compact: true, columnWidth: 0, windowColumnWidth: null, fontSize: 14 }),
+        chrome.storage.local.get({
+            compact: true, columnWidth: 0, windowColumnWidth: null, fontSize: 14,
+            rememberFolder: false, lastFolderId: null,
+        }),
         session.get([key, 'popupFrame']),
     ]);
-    const folder = initialFolder(tree[0].children);
+    const remembered = settings.rememberFolder && settings.lastFolderId
+        ? await chrome.bookmarks.getChildren(settings.lastFolderId).catch(() => null) : null;
+    const items = remembered ?? initialFolder(tree[0].children)?.children;
     const prior = saved[key];
     const calibrated = prior && prior.width === source.width && prior.height === source.height;
     const measured = viewportInsets(source, tab);
@@ -92,12 +97,12 @@ async function popupBounds(tab) {
     const width = source.width - 2 * (border + 8);
     const height = source.top + source.height - border - 8 - top;
     const frame = saved.popupFrame || { width: 16, height: 39 };
-    const size = panelSize(folder?.children.length || 0, width, height - frame.height,
+    const size = panelSize(items?.length ?? 0, width, height - frame.height,
         rowHeight(settings.compact, settings.fontSize), 0, settings.windowColumnWidth ?? settings.columnWidth);
     const outerWidth = Math.min(width, size.width + frame.width);
     return {
         left: right - outerWidth, top, width: outerWidth,
-        height: Math.min(height, size.height + frame.height),
+        height: Math.min(height, Math.max(180, size.height + frame.height)),
     };
 }
 
@@ -254,9 +259,13 @@ async function handle(message, sender) {
         case 'open': {
             const [item] = await bookmarks.get(id);
             const address = webAddress(item.url);
-            if (message.newTab) {
+            if (message.target === 'window') {
+                await chrome.windows.create({ url: address });
+            } else if (message.target === 'foreground' || message.target === 'background') {
                 const source = await chrome.tabs.get(grant.source);
-                await chrome.tabs.create({ url: address, windowId: source.windowId });
+                await chrome.tabs.create({
+                    url: address, windowId: source.windowId, active: message.target === 'foreground',
+                });
             } else {
                 await chrome.tabs.update(grant.source, { url: address });
             }

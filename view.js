@@ -135,6 +135,8 @@ export async function preferences(reflow) {
     const display = await chrome.storage.local.get({
         compact: true, dark: matchMedia('(prefers-color-scheme: dark)').matches,
         columnWidth: 0, windowColumnWidth: null, nativeColumnWidth: null, fontSize: 14, popupMode: 'window',
+        openMode: 'current', keepOpen: true, wheelScroll: true, middleFolder: true,
+        checkDuplicates: true, rememberFolder: false, lastFolderId: null, hoverDelay: 220,
     });
     // 旧版只有一个列宽。未设置时继承旧值，显式保存的 0 表示独立使用自动适配。
     display.windowColumnWidth ??= display.columnWidth;
@@ -142,6 +144,7 @@ export async function preferences(reflow) {
     apply(display);
     const dialog = $('#settingsDialog');
     const widths = dialog.querySelectorAll('.widths input');
+    const toggles = dialog.querySelectorAll('#operations input[type=checkbox]');
     for (const field of widths) {
         field.nextElementSibling.onclick = () => {
             field.value = '';
@@ -150,12 +153,16 @@ export async function preferences(reflow) {
     }
     $('#settingsButton').onclick = () => {
         for (const field of widths) field.value = display[field.id] || '';
+        for (const field of toggles) field.checked = display[field.id];
+        $('#openMode').value = display.openMode;
+        $('#hoverDelay').value = display.hoverDelay;
         $('#fontSize').value = display.fontSize;
         $('#theme').value = display.dark ? 'dark' : 'light';
         $('#density').value = display.compact ? 'compact' : 'loose';
         $('#popupMode').value = display.popupMode;
         $('#settingsError').textContent = '';
         dialog.showModal();
+        dialog.scrollTop = 0;
     };
     $('#cancelSettings').onclick = () => dialog.close();
     dialog.querySelector('form').onsubmit = async event => {
@@ -165,9 +172,15 @@ export async function preferences(reflow) {
             compact: $('#density').value === 'compact',
             fontSize: $('#fontSize').valueAsNumber,
             popupMode: $('#popupMode').value,
+            openMode: $('#openMode').value,
+            hoverDelay: $('#hoverDelay').valueAsNumber,
         };
         for (const field of widths) changes[field.id] = Number(field.value);
+        for (const field of toggles) changes[field.id] = field.checked;
         try {
+            if (display.rememberFolder && !changes.rememberFolder) {
+                await chrome.storage.local.remove('lastFolderId');
+            }
             await chrome.storage.local.set(changes);
         } catch {
             $('#settingsError').textContent = '设置未保存，请重试';
