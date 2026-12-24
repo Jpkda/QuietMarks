@@ -2,6 +2,9 @@ import { $, button, favicon, icon, notify, preferences, prepareIcons } from './v
 import { initialFolder, nativePageSize, panelSize, rowHeight } from './layout.js';
 import { hoverDelay, installScrolling, placeFlyout } from './pointer.js';
 import { createMenus } from './menus.js';
+import { createBatch } from './batch.js';
+import { createOrganizer } from './organize.js';
+import { createDrag } from './drag.js';
 
 const grid = $('#grid');
 const search = $('#query');
@@ -16,12 +19,21 @@ const forwardFolders = [];
 let roots = [];
 let current;
 let drag;
+let batch;
+let organizer;
 let hoverTimer;
 let editing;
 let busy = false;
 let display;
 let pageEntries = [];
 let pageStart = 0;
+let searchTimer;
+let renderFrame;
+let lastTerm = '';
+let treeVersion = 0;
+let syncTimer;
+let pendingSync = false;
+let importing = false;
 
 async function request(op, fields = {}) {
     const reply = await chrome.runtime.sendMessage({ op, ...fields });
@@ -40,16 +52,57 @@ function report(error) {
 
 function visit(item, path) {
     item.path = path;
+    item.searchText = [item.title, item.url, ...path.map(folder => folder.title)].join('\n').toLowerCase();
     nodes.set(item.id, item);
     item.children?.forEach(child => visit(child, [...path, item]));
 }
 
-async function reload(position) {
-    roots = await request('tree');
+function syncBlocked() {
+    return busy || importing || drag.active() || !!$('dialog[open]');
+}
+
+function queueSync() {
+    pendingSync = true;
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => {
+        if (pendingSync && !syncBlocked()) reload(null, true).catch(report);
+    }, 120);
+}
+
+function watchBookmarks() {
+    const bookmarks = chrome.bookmarks;
+    for (const event of [bookmarks.onCreated, bookmarks.onRemoved, bookmarks.onMoved,
+        bookmarks.onChanged, bookmarks.onChildrenReordered]) event.addListener(queueSync);
+    bookmarks.onImportBegan.addListener(() => { importing = true; });
+    bookmarks.onImportEnded.addListener(() => { importing = false; queueSync(); });
+    document.addEventListener('close', () => { if (pendingSync) queueSync(); }, true);
+}
+
+async function reload(position, external = false) {
+    const version = ++treeVersion;
+    clearTimeout(syncTimer);
+    pendingSync = false;
+    const tree = await request('tree');
+    if (version !== treeVersion) return;
+    if (external) {
+        if (syncBlocked()) {
+            pendingSync = true;
+            return;
+        }
+        position = capturePosition(document.activeElement?.dataset.id);
+    }
+    roots = tree;
     nodes.clear();
     roots.forEach(root => visit(root, []));
+    organizer.reindex();
     const saved = nodes.get(current?.id ?? (display.rememberFolder ? display.lastFolderId : null));
-    current = saved?.children ? saved : initialFolder(roots);
+    const ancestor = !saved && current?.path.findLast(folder => nodes.has(folder.id));
+    current = saved?.children ? saved : nodes.get(ancestor?.id) || initialFolder(roots);
+    if (ancestor) {
+        forwardFolders.length = 0;
+        rememberFolder();
+        position = undefined;
+    }
     render(position);
 }
 
@@ -81,7 +134,7 @@ function sideButton(event) {
     if (event.button !== 3 && event.button !== 4) return;
     event.preventDefault();
     // 只在松开时导航，避免 mouseup 和 auxclick 各执行一次。
-    if (event.type !== 'mouseup' || $('dialog[open]') || drag) return;
+    if (event.type !== 'mouseup' || $('dialog[open]') || drag.active() || batch.active()) return;
     if (event.button === 3) goUp();
     else if (forwardFolders.length) navigate(nodes.get(forwardFolders.pop()), null, true);
 }
@@ -101,7 +154,7 @@ function layoutNative(row, columnWidth) {
     const size = nativePageSize(pageEntries.length, width, height, row, columnWidth);
     grid.style.setProperty('--page-rows', size.rows);
     const { capacity } = size;
-    const pages = Math.ceil(pageEntries.length / capacity);
+    const pages = Math.max(1, Math.ceil(pageEntries.length / capacity));
     const page = Math.min(pages - 1, Math.max(0, Math.floor(pageStart / capacity)));
     pageStart = page * capacity;
     $('#pager').hidden = pages <= 1;
@@ -110,7 +163,8 @@ function layoutNative(row, columnWidth) {
     $('#nextPage').disabled = page + 1 >= pages;
     $('#previousPage').onclick = () => { pageStart -= capacity; layout(); };
     $('#nextPage').onclick = () => { pageStart += capacity; layout(); };
-    grid.replaceChildren($('nav'), ...pageEntries.slice(pageStart, pageStart + capacity));
+    const visible = pageEntries.slice(pageStart, pageStart + capacity);
+    grid.replaceChildren($('nav'), ...rowsFor(visible));
     return size;
 }
 
@@ -124,8 +178,9 @@ function layout() {
     root.style.setProperty('--bookmark-font', fontSize + 'px');
     const inset = embedded ? 16 : 0;
     const fixedHeader = embedded ? 0 : $('header').offsetHeight;
+    const toolbarHeight = $('#batchBar')?.offsetHeight ?? 0;
     const size = native ? layoutNative(row, columnWidth)
-        : panelSize(grid.childElementCount - 1, innerWidth - inset, innerHeight - inset,
+        : panelSize(Math.max(1, pageEntries.length), innerWidth - inset, innerHeight - inset - toolbarHeight,
             row, fixedHeader, columnWidth);
     root.classList.toggle('icons-only', size.column < 80);
     root.classList.toggle('narrow', size.column < 160);
@@ -134,7 +189,7 @@ function layout() {
     root.style.setProperty('--fly-rows', Math.max(1, Math.floor((innerHeight - 48) / row)));
     const main = $('main');
     main.style.width = embedded ? size.width + 'px' : '100%';
-    main.style.height = embedded ? size.height + 'px' : '100%';
+    main.style.height = embedded ? size.height + toolbarHeight + 'px' : '100%';
     grid.style.setProperty('--column', size.column + 'px');
     grid.style.setProperty('--list-height', size.tallest + 'px');
 }
@@ -207,6 +262,7 @@ async function openFolder(item) {
 function rowFor(item, level = 0) {
     const folder = !!item.children;
     const row = button('', event => {
+        if (batch.active()) return batch.select(item, event);
         if (folder) navigate(item);
         else openItem(item, event.ctrlKey || event.metaKey ? 'foreground' : display.openMode);
     }, 'item');
@@ -224,8 +280,12 @@ function rowFor(item, level = 0) {
         row.setAttribute('aria-label', row.title);
         row.append(count, icon('next'));
     }
+    if (batch.active()) {
+        batch.decorate(row, item);
+        return row;
+    }
     row.onmouseenter = event => {
-        if (!menu.hidden || drag) return;
+        if (!menu.hidden || drag.active()) return;
         clearTimeout(hoverTimer);
         hoverTimer = setTimeout(() => {
             if (folder) flyout(item, row, level);
@@ -245,7 +305,7 @@ function rowFor(item, level = 0) {
             else openItem(item, 'background');
         };
     }
-    bindDrag(row, item, level);
+    if (!lastTerm) drag.bind(row, item, level);
     return row;
 }
 
@@ -282,26 +342,65 @@ function restorePosition(position) {
     }
 }
 
+function rowsFor(items) {
+    if (items.length) return items.map(item => rowFor(item));
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = lastTerm ? '没有匹配的书签' : '文件夹为空，点击「+」收藏网页';
+    return [empty];
+}
+
+function renderResults(nav, position) {
+    // 只将大量搜索结果拆帧，定位或恢复滚动时要先铺满目标列。
+    const chunk = 100;
+    const split = lastTerm && !position && pageEntries.length > chunk;
+    const first = split ? pageEntries.slice(0, chunk) : pageEntries;
+    grid.replaceChildren(nav, ...rowsFor(first));
+    if (!split) return;
+    let next = chunk;
+    function append() {
+        grid.append(...rowsFor(pageEntries.slice(next, next + chunk)));
+        next += chunk;
+        if (next < pageEntries.length) renderFrame = requestAnimationFrame(append);
+    }
+    renderFrame = requestAnimationFrame(append);
+}
+
+function scheduleSearch(event) {
+    clearTimeout(searchTimer);
+    if (event.isComposing) return;
+    const term = search.value.trim().toLowerCase();
+    if (term === lastTerm) return;
+    if (!term) render();
+    else searchTimer = setTimeout(() => render(), 100);
+}
+
 function render(position) {
+    clearTimeout(searchTimer);
+    cancelAnimationFrame(renderFrame);
     closeFlies();
     menu.hidden = true;
     const nav = $('nav');
     const term = search.value.trim().toLowerCase();
+    lastTerm = term;
     let items = current.children;
     if (term) {
-        items = [...nodes.values()].filter(item => item.path.length &&
-            [item.title, item.url, ...item.path.map(parent => parent.title)]
-                .some(value => value?.toLowerCase().includes(term)));
+        items = [];
+        for (const item of nodes.values()) {
+            if (item.path.length && item.searchText.includes(term)) items.push(item);
+        }
         const back = button('‹ 返回 ' + current.title, () => navigate(current));
         back.title = '返回 ' + current.title;
         nav.replaceChildren(back, '搜索结果');
     } else if (current.path.length) {
         const back = button('‹ 上一级', goUp);
         back.title = '返回上一级';
+        drag.bindUp(back, current.path.at(-1));
         nav.replaceChildren(back, current.title);
     } else {
         nav.replaceChildren(...roots.map(root => button(root.title, () => navigate(root),
             root === (current.path[0] || current) ? 'current' : '')));
+        roots.forEach((root, i) => drag.bindUp(nav.children[i], root));
         const picker = document.createElement('select');
         picker.setAttribute('aria-label', '切换书签目录');
         picker.title = current.title;
@@ -310,20 +409,14 @@ function render(position) {
         picker.onchange = () => navigate(nodes.get(picker.value));
         nav.append(picker);
     }
-    const entries = items.map(item => rowFor(item));
-    if (!entries.length) {
-        const empty = document.createElement('div');
-        empty.className = 'empty';
-        empty.textContent = term ? '没有匹配的书签' : '文件夹为空，点击「+」收藏网页';
-        entries.push(empty);
-    }
+    pageEntries = items;
+    batch.sync();
     $('#count').textContent = items.length + ' 项';
     if (native) {
-        pageEntries = entries;
         pageStart = position?.focusId ? items.findIndex(item => item.id === position.focusId)
             : position?.pageStart ?? 0;
     } else {
-        grid.replaceChildren(nav, ...entries);
+        renderResults(nav, position);
         viewport.scrollLeft = position?.left ?? 0;
     }
     layout();
@@ -331,19 +424,39 @@ function render(position) {
     else nav.querySelector('.current')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
-async function change(op, fields, text, undo) {
-    if (busy) return;
+async function runChange(task, position = capturePosition()) {
+    if (busy) return false;
     busy = true;
+    // 本次写入结束后统一读取，避免先前的同步响应覆盖新内容。
+    treeVersion++;
     try {
-        const position = dialog.open ? editing.position : capturePosition(fields.id);
-        const result = await request(op, fields);
-        dialog.close();
+        await task();
         await reload(position);
-        notify(text, undo && (() => undo(result)));
+        return true;
     } catch (error) {
+        queueSync();
         if (dialog.open) $('#problem').textContent = error.message;
         else report(error);
-    } finally { busy = false; }
+        return false;
+    } finally {
+        busy = false;
+        if (pendingSync) queueSync();
+    }
+}
+
+function change(op, fields, text, undo) {
+    const editor = dialog.open ? editing : null;
+    const position = editor?.position ?? capturePosition(fields.id);
+    if (op === 'edit' && editor) {
+        const { title, url, parentId } = editor.item;
+        fields = { ...fields, expectedTitle: title, expectedUrl: url, expectedParentId: parentId };
+    }
+    return runChange(async () => {
+        const result = await request(op, fields);
+        if (dialog.open && editor === editing) dialog.close();
+        if (fields.parentId && ['add', 'folder', 'move'].includes(op)) organizer.remember(fields.parentId);
+        notify(text, undo && (() => undo(result)));
+    }, position);
 }
 
 function move(item, parentId, index) {
@@ -352,10 +465,11 @@ function move(item, parentId, index) {
     const same = parentId === item.parentId;
     // Chrome 在移除源节点之前计算插入点，撤销向上移动时需越过源节点。
     const restoreIndex = same && index < original ? original + 1 : original;
-    return change('move', { id: item.id, parentId, index }, '已移动', () =>
-        change('move', { id: item.id, parentId: item.parentId, index: restoreIndex }, '已恢复位置'));
+    return change('move', { id: item.id, parentId, index, expectedParentId: item.parentId }, '已移动', () =>
+        change('move', { id: item.id, parentId: item.parentId, index: restoreIndex, expectedParentId: parentId }, '已恢复位置'));
 }
 
+/* 原单书签拖动逻辑由 drag.js 统一接管。
 function bindDrag(row, item, level) {
     if (search.value.trim()) return;
     row.draggable = !!item.url;
@@ -394,6 +508,7 @@ function resetDrag() {
     clearTimeout(hoverTimer);
     document.querySelectorAll('.inside,.before,.after').forEach(node => node.classList.remove('inside', 'before', 'after'));
 }
+*/
 
 const showMenu = createMenus({
     openItem, edit, change, request, navigate, nodes, current: () => current,
@@ -427,6 +542,11 @@ function showMenu(event, item) {
 */
 
 function updateDuplicate() {
+    organizer.updateDuplicate(editing.mode, editing.item, display.checkDuplicates);
+}
+
+/* 原单条查重逻辑由 organize.js 的网址索引替代。
+function updateDuplicate() {
     const notice = $('#duplicate');
     const submit = dialog.querySelector('[type=submit]');
     notice.hidden = true;
@@ -453,6 +573,7 @@ function updateDuplicate() {
         break;
     }
 }
+*/
 
 function edit(mode, item = {}) {
     editing = { mode, item, position: capturePosition(item.id) };
@@ -466,16 +587,10 @@ function edit(mode, item = {}) {
     const address = $('#address');
     address.value = item.url || '';
     address.disabled = address.parentElement.hidden = folder || moving;
-    const select = $('#destination');
-    select.parentElement.hidden = mode === 'rename';
-    select.replaceChildren();
-    for (const dir of nodes.values()) {
-        if (dir.children) select.add(new Option([...dir.path, dir].map(p => p.title).join(' / '), dir.id));
-    }
-    select.value = item.parentId || current.id;
+    organizer.setupDestination(mode, item, current.id);
     updateDuplicate();
     dialog.showModal();
-    if (moving) select.focus();
+    if (moving) $('#chooseDestination').focus();
     else $('#name').select();
 }
 
@@ -497,8 +612,8 @@ async function save(event) {
     if (mode === 'rename') return change('edit', { id: item.id, title }, '已重命名');
     if (mode === 'add') return change('add', { title, parentId, url }, '已收藏');
     if (item.title !== title || item.url !== url) {
-        await change('edit', { id: item.id, title, url }, '已保存');
-        if (dialog.open) return;
+        const saved = await change('edit', { id: item.id, title, url }, '已保存');
+        if (!saved || dialog.open) return;
     }
     if (item.parentId !== parentId) move(item, parentId, nodes.get(parentId).children.length);
     else dialog.close();
@@ -506,6 +621,8 @@ async function save(event) {
 
 function keyboard(event) {
     if ($('dialog[open]')) return;
+    if (event.target === search && !event.isComposing &&
+        ['Enter', 'ArrowDown', 'ArrowUp'].includes(event.key) && lastTerm !== search.value.trim().toLowerCase()) render();
     if (!$('#pager').hidden && (event.key === 'PageUp' || event.key === 'PageDown')) {
         event.preventDefault();
         $(event.key === 'PageUp' ? '#previousPage' : '#nextPage').click();
@@ -514,6 +631,7 @@ function keyboard(event) {
     if (event.key === 'Escape') {
         if (!menu.hidden) menu.hidden = true;
         else if (flies.length) closeFlies(flies.length - 1);
+        else if (batch.active()) batch.toggle();
         else if (search.value) navigate(current);
         else dismiss();
     }
@@ -563,6 +681,19 @@ async function positionPopup(target) {
 
 async function start(ticket) {
     const { documentId, bounds } = await request('claim', { ticket });
+    organizer = createOrganizer({
+        nodes, navigate, edit,
+        removeDuplicates: items => batch.remove(items, { duplicates: true }),
+    });
+    batch = createBatch({
+        nodes, items: () => pageEntries, request, runChange, closeFlies,
+        pickFolder: organizer.pickFolder, remember: organizer.remember,
+        refresh: () => render(capturePosition()),
+    });
+    drag = createDrag({
+        nodes, move, flyout, cancelHover: () => clearTimeout(hoverTimer),
+        enabled: () => !search.value.trim() && !batch.active(),
+    });
     // 切换到另一份已授权的面板时，旧面板自行关闭。单纯切换来源标签页保留搜索内容。
     chrome.storage.session.onChanged.addListener(({ activePanel }) => {
         if (activePanel?.oldValue?.documentId === documentId &&
@@ -572,25 +703,34 @@ async function start(ticket) {
     if (!embedded && bounds) await positionPopup(bounds);
     document.querySelectorAll('[data-icon]').forEach(node => node.append(icon(node.dataset.icon)));
     $('#close').onclick = dismiss;
+    $('#multiSelect').onclick = batch.toggle;
+    $('#duplicatesButton').onclick = organizer.showDuplicates;
     $('#add').onclick = async () => edit('add', await request('current').catch(() => ({})));
     $('#newFolder').onclick = () => edit('folder');
     $('#cancel').onclick = () => dialog.close();
     $('form').onsubmit = save;
     $('#address').oninput = updateDuplicate;
-    search.oninput = () => render();
+    search.oninput = scheduleSearch;
+    search.oncompositionend = scheduleSearch;
     viewport.onscroll = () => onListScroll(viewport, 0);
     for (const type of ['mousedown', 'mouseup', 'auxclick']) {
         document.addEventListener(type, sideButton);
     }
     document.oncontextmenu = event => {
+        if (batch.active() && event.target.closest('#viewport')) return event.preventDefault();
         if (event.target.closest('#viewport,.fly') && !event.target.closest('input,select,button')) {
             showMenu(event);
         }
     };
     // 跨页拖动会移除源行，浏览器可能不再向它发送 dragend。
-    document.addEventListener('drop', () => { if (drag) resetDrag(); });
+    function finishDrag() {
+        if (drag.active()) drag.reset();
+        if (pendingSync) queueSync();
+    }
+    document.addEventListener('drop', finishDrag);
+    document.addEventListener('dragend', finishDrag);
     document.addEventListener('pointermove', event => {
-        if (drag && !event.buttons) resetDrag();
+        if (drag.active() && !event.buttons) finishDrag();
     });
     document.onkeydown = keyboard;
     document.onpointerdown = event => {
@@ -608,10 +748,11 @@ async function start(ticket) {
     installScrolling(viewport, {
         enabled: () => display.wheelScroll,
         turnPage,
-        dragging: () => !!drag,
+        dragging: drag.active,
     });
     main.style.visibility = 'hidden';
     main.hidden = false;
+    watchBookmarks();
     await reload();
     window.onresize = layout;
     await prepareIcons(grid);

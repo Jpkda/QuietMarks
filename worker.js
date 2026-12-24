@@ -275,13 +275,51 @@ async function handle(message, sender) {
             return bookmarks.create({ parentId, title, url: webAddress(url), index });
         case 'folder':
             return bookmarks.create({ parentId, title });
-        case 'edit':
+        case 'edit': {
+            const [item] = await bookmarks.get(id);
+            if (item.title !== message.expectedTitle || item.url !== message.expectedUrl ||
+                item.parentId !== message.expectedParentId) {
+                throw Error('此项已被其他窗口修改，请取消后重新打开编辑');
+            }
             return bookmarks.update(id, url === undefined ? { title } : { title, url: webAddress(url) });
-        case 'move':
+        }
+        case 'move': {
+            const [item] = await bookmarks.get(id);
+            if (!item.parentId || item.parentId === '0' || item.folderType || item.unmodifiable) {
+                throw Error('无法移动根目录或受管理的书签');
+            }
+            if ((message.expectedUrl !== undefined && item.url !== message.expectedUrl) ||
+                (message.expectedParentId !== undefined && item.parentId !== message.expectedParentId)) {
+                throw Error('书签已发生变化，请重新选择');
+            }
+            let [target] = await bookmarks.get(parentId);
+            if (!target.parentId || target.url || target.unmodifiable || target.folderType === 'managed') {
+                throw Error('无法移入此目录');
+            }
+            // 拖动期间其他窗口可能调整目录结构，按最新的父链复核。
+            if (!item.url) {
+                while (target.parentId) {
+                    if (target.id === item.id) throw Error('不能移入自身或下级目录');
+                    if (target.parentId === '0') break;
+                    [target] = await bookmarks.get(target.parentId);
+                }
+            }
             return bookmarks.move(id, { parentId, index });
+        }
         case 'remove': {
             const [item] = await bookmarks.get(id);
             if (!item.url) throw Error('不支持删除文件夹');
+            if (message.expectedUrl !== undefined &&
+                (item.url !== message.expectedUrl || item.parentId !== parentId ||
+                 (message.expectedTitle !== undefined && item.title !== message.expectedTitle))) {
+                throw Error('书签已变更，请重新选择');
+            }
+            if (message.duplicates) {
+                const copies = await bookmarks.search({ url: item.url });
+                if (!copies.some(other => other.id !== id && other.url === item.url)) {
+                    throw Error('此网址只剩一个书签，已保留');
+                }
+            }
             await bookmarks.remove(id);
             return item;
         }

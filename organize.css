@@ -1,0 +1,36 @@
+#chooseDestination {
+    width:100%; justify-content:space-between; text-align:left; padding:10px;
+    white-space:normal; overflow-wrap:anywhere; background:var(--soft); font-size:13px;
+}
+#chooseDestination::after { content:'›'; color:var(--accent); font-size:18px }
+#duplicate select { background:var(--paper) }
+dialog.organizer {
+    width:min(560px,94vw); padding:18px; max-height:calc(100vh - 16px);
+    overflow:auto; overscroll-behavior:contain;
+}
+dialog.organizer[open] { display:flex; flex-direction:column; gap:12px }
+.organizer :is(h2,.buttons) { flex:none; margin:0 }
+.organizer h2 { font-size:18px }
+.organizer .buttons { border-top:1px solid var(--line); padding-top:8px; flex-wrap:wrap }
+.organizer button:disabled { opacity:.46; cursor:default; background:none }
+.organizer-list { min-height:36px; overflow:auto; overscroll-behavior:contain; overflow-wrap:anywhere }
+.organizer-list strong { display:block; font-size:13px; padding:7px; border-radius:6px; background:var(--soft) }
+.organizer-hint,.organizer-list p { margin:0; font-size:13px; color:var(--muted) }
+#folderPicker input { background:var(--soft); border-radius:7px; padding:10px; flex:none }
+#folderPicker .organizer-list button {
+    width:100%; text-align:left; justify-content:flex-start; white-space:normal;
+    font-size:13px; overflow-wrap:anywhere;
+}
+#folderPicker [aria-current] { color:var(--accent); background:var(--tint); font-weight:600 }
+#duplicateManager section + section { margin-top:12px }
+#duplicateManager section div { display:flex; align-items:center; border-bottom:1px solid var(--line) }
+#duplicateManager label { display:flex; align-items:center; gap:8px; flex:1; min-width:0; padding:8px 5px; font-size:13px; cursor:pointer }
+#duplicateManager input { flex:none; width:16px; height:16px; margin:0; accent-color:var(--accent) }
+#duplicateManager section button { font-size:13px; color:var(--accent); padding:6px }
+@media (max-height:400px),(max-width:390px) {
+    dialog.organizer { padding:10px }
+    dialog.organizer[open] { gap:6px }
+    .organizer h2 { font-size:15px }
+    .organizer .buttons { padding-top:4px }
+    .organizer .buttons button { padding:4px 7px }
+}

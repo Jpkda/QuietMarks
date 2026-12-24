@@ -1,4 +1,6 @@
 const paths = {
+    select: 'M3 6l2 2 4-5M12 6h9M3 16l2 2 4-5M12 16h9',
+    duplicates: 'M8 8h12v13H8zM16 5V3H4v13h1',
     search: 'M19 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0ZM17 16l5 5',
     close: 'M5 5l14 14M5 19 19 5',
     plus: 'M12 4v16M4 12h16',

@@ -5,6 +5,9 @@
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>静屿书签</title>
     <link rel="stylesheet" href="panel.css">
+    <link rel="stylesheet" href="batch.css">
+    <link rel="stylesheet" href="organize.css">
+    <link rel="stylesheet" href="drag.css">
     <script type="module" src="panel.js"></script>
 </head>
 <body>
@@ -26,6 +29,8 @@
             </div>
             <button id="add" class="primary" title="收藏当前网页" aria-label="收藏当前网页"><i data-icon="plus"></i></button>
             <button id="newFolder" title="新建文件夹" aria-label="新建文件夹"><i data-icon="folder"></i></button>
+            <button id="multiSelect" title="多选书签" aria-label="多选书签" aria-pressed="false"><i data-icon="select"></i></button>
+            <button id="duplicatesButton" title="管理重复书签" aria-label="管理重复书签"><i data-icon="duplicates"></i></button>
             <!-- 主题与排列密度已移至显示设置 -->
             <button id="settingsButton" title="显示与操作设置" aria-label="显示与操作设置"><i data-icon="settings"></i></button>
             <button id="close" title="关闭 (Esc)" aria-label="关闭"><i data-icon="close"></i></button>

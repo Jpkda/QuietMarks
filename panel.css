@@ -126,10 +126,12 @@ form input,select { margin-top:5px; width:100%; padding:10px; background:var(--s
     header { height:99px; flex-wrap:wrap; gap:4px }
     #finder { order:1; flex:0 0 100%; margin:0 }
 }
-@container(max-width:345px) {
+@container(max-width:420px) {
     .native #count { display:none }
     header { padding-inline:4px; gap:2px }
     header button,header button.primary { padding:5px }
+    #pager { gap:3px }
+    #pager button { padding:4px }
 }
 @media(max-width:420px),(max-height:540px) {
     #settingsDialog { padding:14px }

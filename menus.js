@@ -70,7 +70,8 @@ export function createMenus({ openItem, edit, change, request, navigate, nodes, 
     }
 
     function removeBookmark(item) {
-        return change('remove', { id: item.id }, '已删除书签', ({ title, url, parentId, index }) =>
+        const fields = { id: item.id, parentId: item.parentId, expectedUrl: item.url, expectedTitle: item.title };
+        return change('remove', fields, '已删除书签', ({ title, url, parentId, index }) =>
             change('add', { title, url, parentId, index }, '已恢复书签'));
     }
 
