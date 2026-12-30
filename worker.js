@@ -184,7 +184,7 @@ async function showPanel(tab) {
             tickets.delete(ticket);
             if (['closed', 'ready'].includes(result[0]?.result)) return;
         }
-        const { popupMode } = await chrome.storage.local.get({ popupMode: 'window' });
+        const { popupMode } = await chrome.storage.local.get({ popupMode: 'native' });
         if (popupMode === 'native' && await openNative(tab)) return;
         if (await focusPopup(tab)) return;
         const key = crypto.randomUUID();

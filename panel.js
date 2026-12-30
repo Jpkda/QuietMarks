@@ -410,7 +410,7 @@ function rowsFor(items) {
     if (items.length) return items.map(item => rowFor(item));
     const empty = document.createElement('div');
     empty.className = 'empty';
-    empty.textContent = lastTerm ? '没有匹配的书签' : '文件夹为空，点击「+」收藏网页';
+    empty.textContent = lastTerm ? '没有匹配的书签' : '文件夹为空，右键添加书签';
     return [empty];
 }
 
@@ -784,8 +784,6 @@ async function start(ticket) {
     $('#close').onclick = dismiss;
     $('#multiSelect').onclick = batch.toggle;
     $('#duplicatesButton').onclick = organizer.showDuplicates;
-    $('#add').onclick = async () => edit('add', await request('current').catch(() => ({})));
-    $('#newFolder').onclick = () => edit('folder');
     $('#cancel').onclick = () => dialog.close();
     $('form').onsubmit = save;
     $('#address').oninput = updateDuplicate;

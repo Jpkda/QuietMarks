@@ -3,7 +3,6 @@ const paths = {
     duplicates: 'M8 8h12v13H8zM16 5V3H4v13h1',
     search: 'M19 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0ZM17 16l5 5',
     close: 'M5 5l14 14M5 19 19 5',
-    plus: 'M12 4v16M4 12h16',
     moon: 'M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z',
     folder: 'M3 5a1 1 0 0 1 1-1h6l3 3h7a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z',
     rows: 'M3 5h18M3 12h18M3 19h18',
@@ -173,7 +172,7 @@ export async function preferences(reflow) {
     }
     const display = await chrome.storage.local.get({
         compact: true, dark: matchMedia('(prefers-color-scheme: dark)').matches,
-        columnWidth: 0, windowColumnWidth: null, nativeColumnWidth: null, fontSize: 14, popupMode: 'window',
+        columnWidth: 0, windowColumnWidth: null, nativeColumnWidth: null, fontSize: 14, popupMode: 'native',
         openMode: 'current', keepOpen: true, wheelScroll: true, middleFolder: true,
         checkDuplicates: true, rememberFolder: true, lastFolderId: null, browseState: null, hoverDelay: 220,
     });
